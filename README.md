@@ -121,6 +121,12 @@ e_k = alpha_k * (m_veh + w_k) * d_k
 where `m_veh = 3500` kg is the empty vehicle mass, `w_k` is the residual cargo payload on leg k,
 and `d_k` is the arc length.  Customer payloads are synthetic (uniform random 20–100 kg, seed 12345).
 
+**Battery capacity**: The Montoya XML reports `16000 Wh = 16 kWh`, but this is far too small for
+the load-dependent energy model — a full route consumes ~74 kWh with `m_veh = 3500 kg`, draining
+a 16 kWh battery after only 2 legs.  The preprocessor therefore overrides the XML value and uses
+`B_max = 77.75 kWh` (matching the MTP-2 reference implementation), giving enough capacity for a
+complete route with charging detours.
+
 ---
 
 ## Dataset
