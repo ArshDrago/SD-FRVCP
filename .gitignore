@@ -35,3 +35,8 @@ htmlcov/
 # Results (auto-generated — keep source only)
 results/*.csv
 results/*.json
+
+# S-FRVCP auto-generated files
+*.xml
+instances/*.txt
+result/*.txt

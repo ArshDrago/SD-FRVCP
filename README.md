@@ -1,99 +1,111 @@
-# SD-FRVCP — Stochastic and Dynamic Fixed-Route Vehicle Charging Problem
+# SD-FRVCP — Stochastic Fixed-Route Vehicle Charging Problem
 
-## Research Overview
+## Overview
 
-**SD-FRVCP** (Stochastic and Dynamic Fixed-Route Vehicle Charging Problem) extends the classical
-deterministic FRVCP to handle real-world uncertainty and dynamic customer requests.
+**S-FRVCP** extends the classical deterministic Fixed-Route Vehicle Charging Problem (FRVCP) to
+handle real-world uncertainty.  Given a fixed delivery route for an electric vehicle, the solver
+determines *where* and *how much* to charge at en-route charging stations so as to minimize the
+**expected total cost** — electricity cost plus a soft-deadline tardiness penalty — subject to a
+battery safety constraint.
 
-The classical FRVCP asks: given a fixed delivery route and a fleet of electric vehicles, where and
-how much should each vehicle charge to minimise total charging cost while respecting battery and
-time-window constraints?  SD-FRVCP adds:
+### Stochastic Components
 
-* **Stochastic travel times** — vehicle speed is traffic-dependent and modelled as a random variable.
-* **Stochastic energy consumption** — load-dependent consumption with a quadratic speed term and
-  zero-mean noise.
-* **Stochastic charging queues** — heterogeneous charger types (Slow / Normal / Fast) with random
-  wait times.
-* **Dynamic customer requests** — new delivery, return, or exchange requests arrive while the
-  vehicle is en route and must be inserted (or rejected) in real time.
+| Component | Model |
+|---|---|
+| Travel speed | `speed_k ~ N(v_base, σ_k · v_base)` per arc |
+| Energy consumption | `alpha_k ~ alpha_base · (1 + N(0, γ_k))` per arc |
+| Charging queue wait | `queue_wait_c ~ Exponential(λ_type)` per CS |
 
-The objective is to **minimise expected total expenditure** — charging cost plus soft-deadline
-tardiness penalty — subject to:
+### Solution Methods
 
-1. A **chance constraint** on battery safety (`P(SOC ≥ B_min) ≥ 1 − ε`).
-2. A **hard deadline** on total route time.
-3. **Capacity** and **precedence** constraints induced by dynamic request types.
+* **Exact Solver** (`exact_solver.py`) — backward-induction DP (EOTARG style) over Monte Carlo
+  scenarios: O(N · n_cs) per scenario.
+* **Heuristic Solver** (`heuristic_solver.py`) — greedy forward pass with nearest-CS detour; much
+  faster, suitable for large N.
 
-Seven distinct dynamic-request cases are supported (see `StochasticDynamic/README.md`).
+Both solvers share the same Monte Carlo wrapper and output format.
 
 ---
 
-## Repository Structure
+## Directory Structure
 
 ```
 SD-FRVCP/
+├── preprocess_instance.py   # XML → instance file converter
+├── exact_solver.py          # Stochastic backward-induction DP solver
+├── heuristic_solver.py      # Stochastic greedy heuristic solver
+├── run.sh                   # End-to-end pipeline script
+├── requirements.txt         # Python dependencies
 │
-├── Heuristic/                  # Fast heuristic solvers for FRVCP variants
-│   ├── greedy_insertion.py
-│   ├── metaheuristic.py
-│   ├── rolling_horizon.py
-│   ├── utils.py
-│   ├── instances/              # Sample problem-instance files
-│   └── README.md
+├── montoya/                 # Place Montoya XML datasets here
+│   └── .gitkeep
 │
-├── DOM/                        # Deterministic Optimisation Methods (MILP / DP)
-│   ├── milp_formulation.py
-│   ├── dp_solver.py
-│   ├── result_parser.py
-│   ├── utils.py
-│   ├── data/                   # Experimental datasets and instance XML files
-│   ├── scripts/                # Entry-point scripts for running experiments
-│   └── README.md
+├── instances/               # Auto-generated instance files (git-ignored)
+│   └── .gitkeep
 │
-├── StochasticDynamic/          # SD-FRVCP core research code
-│   ├── request_stream.py       # Dynamic-request generator (7 cases)
-│   ├── dynamic_router.py       # Insertion heuristic & feasibility checker
-│   ├── stochastic_simulator.py # Monte-Carlo simulation environment
-│   ├── scenario_samples.py     # Scenario-generation utilities
-│   ├── utils.py
-│   └── README.md
-│
-└── README.md                   # ← you are here
+└── result/                  # Auto-generated result files (git-ignored)
+    └── .gitkeep
 ```
 
 ---
 
-## Relevant Papers and References
-
-> **TODO:** Add paper links once preprint / publication is available.
-
-* [ ] SD-FRVCP problem definition and formulation (this project)
-* [ ] Keskin & Çatay (2016) — Partial recharge strategies for the EVRPTW
-* [ ] Pelletier et al. (2017) — Battery degradation and charging models for EVs
-* [ ] Gendreau et al. (1999) — Classical dynamic vehicle routing survey
-* [ ] Laporte et al. (2002) — Robust routing under uncertainty
-
----
-
-## Getting Started
+## Quick Start
 
 ```bash
-# (Recommended) create a virtual environment
-python -m venv .venv && source .venv/bin/activate
+# 1. Install dependencies
+pip install -r requirements.txt
 
-# Install dependencies (requirements.txt forthcoming)
-pip install numpy scipy pulp
+# 2. Download the Montoya dataset and place it:
+#    montoya/tc2c320s38ct4.xml
+#    Dataset: https://w1.cirrelt.ca/~vidalt/en/VRP-resources.html
 
-# Run the deterministic MILP baseline
-python DOM/scripts/run_milp.py
+# 3. Run the full pipeline (10 customers, 5 CS, 100 scenarios)
+bash run.sh 10 5
 
-# Run the stochastic-dynamic simulator
-python StochasticDynamic/stochastic_simulator.py
+# Or with all defaults explicit:
+bash run.sh 10 5 montoya/tc2c320s38ct4.xml 0.000025 1500 300 50.0 100 0.05
 ```
+
+Results are written to `result/stochastic_exact_N10_S100.txt` and
+`result/stochastic_heuristic_N10_S100.txt`.
 
 ---
 
-## Contributing
+## Configuration
 
-Contributions, bug reports, and discussion are welcome.  Please open an issue or pull request.
-Follow the per-folder `README.md` files for module-level guidance and TODO markers.
+All scripts share the same nine CLI arguments (in order):
+
+| # | Argument | Default | Description |
+|---|---|---|---|
+| 1 | `N` | 10 | Number of customers in the route |
+| 2 | `n_cs` | 5 | Number of charging stations to include |
+| 3 | `xml_path` | `montoya/tc2c320s38ct4.xml` | Path to Montoya XML dataset |
+| 4 | `cons_rate` | 0.000025 | Base energy consumption (kWh/km/kg) |
+| 5 | `D` | 1500 | Hard time deadline (minutes) |
+| 6 | `Tr` | 300 | Tardiness reference time (minutes) |
+| 7 | `rho` | 50.0 | Tardiness penalty coefficient ($/min) |
+| 8 | `num_scenarios` | 100 | Number of Monte Carlo scenarios |
+| 9 | `epsilon` | 0.05 | Safety margin fraction (heuristic only) |
+
+The preprocessor (`preprocess_instance.py`) only uses args 1–3.
+
+---
+
+## Dataset
+
+This implementation uses the **Montoya et al. (2017)** E-VRPTW benchmark instances.
+
+> Montoya, A., Guéret, C., Mendoza, J. E., & Villegas, J. G. (2017).
+> *The electric vehicle routing problem with nonlinear charging functions.*
+> Transportation Research Part B, 103, 87–110.
+
+Download the XML instances from the CIRRELT VRP resources page and place them in the `montoya/`
+folder.  The default instance used is `tc2c320s38ct4.xml`.
+
+---
+
+## MTech Thesis
+
+This codebase was developed as part of an MTech thesis on stochastic optimisation for electric
+vehicle routing.  The S-FRVCP formulation, solution methods, and computational experiments are
+described in the thesis document.
