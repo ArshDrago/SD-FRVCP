@@ -23,6 +23,14 @@ import math
 import random
 import xml.etree.ElementTree as ET
 
+# Default consumption rate (kWh/km/kg): derived from MTP-2 (theta_cons_rate = 0.000025).
+# The Montoya XML stores a raw Wh/km value (125) that excludes vehicle/cargo mass;
+# this per-unit-mass coefficient is the model parameter actually used in the DP.
+DEFAULT_CONS_RATE = 0.000025
+
+# Fallback CS type used when a charging-station node has no <custom><cs_type> tag.
+DEFAULT_CS_TYPE = 'fast'
+
 # ──────────────────────────────────────────────────────────────────────────────
 '''
 BLOCK 1: Configuration and CLI Argument Parsing
@@ -118,7 +126,14 @@ def parse_xml(xml_path, N, n_cs):
         node_type = int(node_elem.get('type'))
         cx        = float(node_elem.find('cx').text)   # X-coordinate
         cy        = float(node_elem.find('cy').text)   # Y-coordinate
-        all_nodes.append(Node(node_id, cx, cy, node_type))
+        n = Node(node_id, cx, cy, node_type)
+        if node_type == 2:                             # charging station
+            cs_type_elem = node_elem.find('.//custom/cs_type')
+            if cs_type_elem is not None:
+                n.charge_fn_type = cs_type_elem.text  # e.g. 'fast', 'normal', 'slow'
+            else:
+                n.charge_fn_type = DEFAULT_CS_TYPE    # fallback if tag missing
+        all_nodes.append(n)
 
     # ── separate by type ──────────────────────────────────────────────────
     depot_list   = [n for n in all_nodes if n.type == 0]   # exactly one depot
@@ -146,31 +161,34 @@ def parse_xml(xml_path, N, n_cs):
     demands = {}
     for req_elem in root.iter('request'):
         nid      = int(req_elem.get('node'))
-        quantity = float(req_elem.find('quantity').text)   # demand quantity in kg
-        demands[nid] = quantity
+        qty_elem = req_elem.find('quantity')        # Montoya uses <quantity> or <demand>
+        if qty_elem is None:
+            qty_elem = req_elem.find('demand')
+        if qty_elem is not None:
+            demands[nid] = float(qty_elem.text)     # demand quantity in kg
 
     # ── extract fleet / vehicle parameters ────────────────────────────────
     vp = root.find('.//vehicle_profile')
-    speed_factor = float(vp.find('speed_factor').text)      # speed factor (km/min)
-    B_max        = float(vp.find('battery_capacity').text)  # battery capacity (kWh)
-    cons_rate    = float(vp.find('consumption_rate').text)  # energy per km per kg
+    speed_elem = vp.find('speed_factor')            # try directly under vehicle_profile
+    if speed_elem is None:
+        speed_elem = vp.find('.//speed_factor')     # fallback: search deeper
+    speed_factor = float(speed_elem.text)           # speed factor (km/h in Montoya)
+    B_max = float(vp.find('.//custom/battery_capacity').text) / 1000.0  # Wh → kWh
+    cons_rate = DEFAULT_CONS_RATE                   # kWh/km/kg — not in Montoya XML; use model default
 
     # ── extract charging functions (piecewise linear breakpoints) ─────────
     charge_fns = {}
     for fn_elem in root.iter('function'):
-        cs_type = fn_elem.get('type')                       # CS type label
+        cs_type = fn_elem.get('cs_type')                    # attribute is 'cs_type' in Montoya XML
         bps = []
         for bp in fn_elem.findall('breakpoint'):
-            bl = float(bp.find('battery_level').text)       # battery level (kWh)
+            bl = float(bp.find('battery_level').text) / 1000.0  # Wh → kWh
             ct = float(bp.find('charging_time').text)       # charging time (min)
             bps.append((bl, ct))
         bps.sort(key=lambda x: x[0])                        # sort by battery level
         charge_fns[cs_type] = bps
 
-    # assign charging function to each CS node based on its index
-    cs_types = list(charge_fns.keys())
-    for i, cs in enumerate(cs_nodes):
-        cs.charge_fn_type = cs_types[i % len(cs_types)]    # cycle through CS types
+    # each CS node already has charge_fn_type set from its <custom><cs_type> tag (see node loop above)
 
     return depot, customers, cs_nodes, demands, speed_factor, B_max, cons_rate, charge_fns
 
