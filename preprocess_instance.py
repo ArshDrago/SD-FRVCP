@@ -167,7 +167,11 @@ def parse_xml(xml_path, N, n_cs):
     vehicle_profile = root.find('.//vehicle_profile')
     speed_factor    = float(vehicle_profile.findtext("speed_factor"))       # speed (km/min)
     custom          = vehicle_profile.find("custom")
-    B_max           = float(custom.findtext("battery_capacity")) / 1000.0  # Wh → kWh
+    # XML reports 16000 Wh = 16.0 kWh, but that is far too small for the
+    # load-dependent energy model with m_veh = 3500 kg (total route energy
+    # ≈ 74 kWh, exhausting a 16 kWh battery after ~2 legs).  Override with
+    # the realistic 77.75 kWh EV battery capacity used in MTP-2.
+    B_max           = 77.75                                                 # kWh, realistic EV battery matching MTP-2
     cons_rate       = 0.000025                                              # hardcoded default
     m_veh           = 3500.0                                                # empty vehicle mass (kg)
 

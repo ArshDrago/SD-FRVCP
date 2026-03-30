@@ -437,6 +437,17 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
     for j in range(n_legs - 1, -1, -1):
         suffix_t[j] = travel_time(d_route[j], speed_s[j]) + suffix_t[j + 1]
 
+    # Pre-compute expected SOC at the start of each leg assuming all-direct travel
+    # (using scenario-specific alpha values).  Used to detect legs where direct
+    # travel would exhaust the battery below B_min — those legs need a charging
+    # detour and the backward pass penalises the 'direct' option accordingly.
+    INFEASIBILITY_PENALTY = 1e6          # large cost added when direct is infeasible
+    expected_soc = [0.0] * (n_legs + 1)
+    expected_soc[0] = B_max
+    for j in range(n_legs):
+        e_j = energy_cost(alpha_s[j], m_veh, w[j], d_route[j])
+        expected_soc[j + 1] = expected_soc[j] - e_j
+
     # backward pass: k = n_legs-1 down to 0
     for k in range(n_legs - 1, -1, -1):
         from_node = route_nodes[k]
@@ -449,8 +460,13 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
         e_direct  = energy_cost(a_k, m_veh, w_k, d_direct)  # energy consumed directly
         t_direct  = travel_time(d_direct, v_k)       # time for direct travel
 
-        # Option A: travel direct (no charging detour)
-        cost_A    = e_direct * PRICE_PER_KWH + future_costs[k + 1]
+        # Option A: travel direct (no charging detour).
+        # If direct travel would leave the SOC below B_min (based on the
+        # all-direct expected trajectory), add a large infeasibility penalty so
+        # the backward pass prefers a charging detour at this leg.
+        cost_A = e_direct * PRICE_PER_KWH + future_costs[k + 1]
+        if expected_soc[k] - e_direct < B_min:
+            cost_A += INFEASIBILITY_PENALTY
         best_cost = cost_A
         best_act  = 'direct'
 
@@ -527,9 +543,55 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
         e_direct  = energy_cost(a_k, m_veh, w_k, d_direct)
 
         if act == 'direct':
-            # travel directly without charging
+            # Backward DP chose direct travel.  Check if the actual SOC is still
+            # sufficient — stochastic noise may have consumed more energy than the
+            # backward pass estimated, leaving the battery too low to go direct.
+            # In that case, fall back to the nearest reachable CS (greedy rescue).
             if soc - e_direct < B_min:
-                feasible = False                   # cannot complete leg — infeasible
+                # Attempt greedy rescue: find nearest CS reachable with current SOC
+                rescue_cs = None
+                rescue_dist = float('inf')
+                for ci, cs_obj in enumerate(cs_node_objs):
+                    d_r = euclidean(from_node, cs_obj)
+                    e_r = energy_cost(a_k, m_veh, w_k, d_r)
+                    if soc - e_r >= B_min and d_r < rescue_dist:
+                        rescue_dist = d_r
+                        rescue_cs = (ci, cs_obj, d_r, e_r)
+
+                if rescue_cs is not None:
+                    # Execute rescue charging detour
+                    ci, cs_obj, d_to_cs, e_to_cs = rescue_cs
+                    cs         = cs_list[ci]
+                    fn_key     = cs.get('charge_fn_key', 'fast')
+                    bps        = charge_fns.get(fn_key, [])
+                    d_cs_next  = euclidean(cs_obj, to_node)
+                    e_cs_next  = energy_cost(a_k, m_veh, w_k, d_cs_next)
+                    t_to_cs    = travel_time(d_to_cs, v_k)
+                    t_cs_next  = travel_time(d_cs_next, v_k)
+
+                    soc_at_cs   = max(0.0, soc - e_to_cs)
+                    max_cs_soc  = bps[-1][0] if bps else B_max
+                    soc_tgt     = min(B_max, max_cs_soc)
+                    t_charge    = time_to_charge(bps, soc_at_cs, soc_tgt) if bps else 0.0
+                    qw          = queue_wait_s[ci] if ci < len(queue_wait_s) else 0.0
+                    energy_added = max(0.0, soc_tgt - soc_at_cs)
+                    charge_cost  = PRICE_PER_KWH * energy_added
+
+                    soc = max(0.0, soc_tgt - e_cs_next)
+                    if soc < B_min:
+                        feasible = False
+
+                    total_time += t_to_cs + t_charge + qw + t_cs_next
+                    total_cost += (e_to_cs + e_cs_next) * PRICE_PER_KWH + charge_cost
+                    plan.append({'leg': k, 'action': 'charge',
+                                 'cs_id': cs['id'], 'energy_added': energy_added,
+                                 'charge_time': t_charge, 'queue_wait': qw,
+                                 'soc_after': soc})
+                    continue
+
+                # No reachable CS — genuinely infeasible
+                feasible = False
+
             soc        -= e_direct
             soc         = max(soc, 0.0)            # clamp to avoid tiny negatives
             total_time += travel_time(d_direct, v_k)
@@ -552,12 +614,35 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
             t_to_cs   = travel_time(d_to_cs, v_k)
             t_cs_next = travel_time(d_cs_next, v_k)
 
-            # check we can reach the CS
+            # If the backward DP's chosen CS is unreachable with the actual SOC
+            # (stochastic noise may have consumed more energy than expected),
+            # fall back to the nearest reachable CS.
             if soc - e_to_cs < B_min:
-                feasible = False                   # can't reach CS — infeasible
+                fallback_cs = None
+                fallback_dist = float('inf')
+                for fi, fb_obj in enumerate(cs_node_objs):
+                    d_f = euclidean(from_node, fb_obj)
+                    e_f = energy_cost(a_k, m_veh, w_k, d_f)
+                    if soc - e_f >= B_min and d_f < fallback_dist:
+                        fallback_dist = d_f
+                        fallback_cs = (fi, fb_obj, d_f, e_f)
 
-            soc_at_cs = soc - e_to_cs              # SOC upon arriving at CS
-            soc_at_cs = max(soc_at_cs, 0.0)        # clamp
+                if fallback_cs is not None:
+                    fi, fb_obj, d_to_cs, e_to_cs = fallback_cs
+                    cs         = cs_list[fi]
+                    cs_node    = fb_obj
+                    fn_key     = cs.get('charge_fn_key', 'fast')
+                    bps        = charge_fns.get(fn_key, [])
+                    c_idx      = fi
+                    d_cs_next  = euclidean(cs_node, to_node)
+                    e_cs_next  = energy_cost(a_k, m_veh, w_k, d_cs_next)
+                    t_to_cs    = travel_time(d_to_cs, v_k)
+                    t_cs_next  = travel_time(d_cs_next, v_k)
+                    soc_tgt    = min(B_max, bps[-1][0] if bps else B_max)
+                else:
+                    feasible = False                   # can't reach any CS — infeasible
+
+            soc_at_cs = max(0.0, soc - e_to_cs)       # SOC upon arriving at CS
 
             # compute actual charge time from current SOC to target
             t_charge  = time_to_charge(bps, soc_at_cs, soc_tgt) if bps else 0.0
@@ -565,8 +650,7 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
             energy_added = max(0.0, soc_tgt - soc_at_cs)        # kWh purchased
             charge_cost  = PRICE_PER_KWH * energy_added
 
-            soc = soc_tgt - e_cs_next               # SOC after leaving CS and reaching next node
-            soc = max(soc, 0.0)
+            soc = max(0.0, soc_tgt - e_cs_next)        # SOC after leaving CS and reaching next node
 
             if soc < B_min:
                 feasible = False                   # SOC too low after CS detour
