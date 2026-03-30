@@ -586,7 +586,13 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
                     plan.append({'leg': k, 'action': 'charge',
                                  'cs_id': cs['id'], 'energy_added': energy_added,
                                  'charge_time': t_charge, 'queue_wait': qw,
-                                 'soc_after': soc})
+                                 'soc_after': soc,
+                                 'arrival_soc': soc_at_cs,
+                                 'target_soc': soc_tgt,
+                                 'from_node_id': route_ids[k],
+                                 'to_node_id': route_ids[k + 1],
+                                 'cs_type': fn_key,
+                                 'charge_cost': charge_cost})
                     continue
 
                 # No reachable CS — genuinely infeasible
@@ -661,7 +667,13 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
             plan.append({'leg': k, 'action': 'charge',
                          'cs_id': cs['id'], 'energy_added': energy_added,
                          'charge_time': t_charge, 'queue_wait': qw,
-                         'soc_after': soc})
+                         'soc_after': soc,
+                         'arrival_soc': soc_at_cs,
+                         'target_soc': soc_tgt,
+                         'from_node_id': route_ids[k],
+                         'to_node_id': route_ids[k + 1],
+                         'cs_type': fn_key,
+                         'charge_cost': charge_cost})
 
     # ── tardiness penalty ─────────────────────────────────────────────────
     tardiness   = max(0.0, total_time - D)          # time over deadline
@@ -770,7 +782,8 @@ def stochastic_evaluation(instance, node_map, charge_fns,
         fn_key = cs.get('charge_fn_key', 'fast')
         cs_type_map[cs['id']] = speed_tier_map.get(fn_key, ql['fast'])
 
-    results = []
+    results       = []
+    scenario0_data = None                           # detailed plan for MTP-2 output
 
     print(f"\n  Running {num_scenarios} Monte Carlo scenarios ...")
     print(f"  B_min = {B_min:.4f} kWh  (10% of B_max={B_max:.4f})")
@@ -782,6 +795,9 @@ def stochastic_evaluation(instance, node_map, charge_fns,
         # ── run DP ────────────────────────────────────────────────────────
         res = run_dp(params_s, instance, node_map, charge_fns,
                      B_max, B_min, D, rho, base_speed)
+
+        if s == 0:
+            scenario0_data = res                    # save for MTP-2 style detail
 
         results.append({
             'scenario'    : s,
@@ -800,12 +816,126 @@ def stochastic_evaluation(instance, node_map, charge_fns,
                   f"cost={res['total_cost']:.4f}  time={res['total_time']:.2f}min  "
                   f"feasible={res['feasible']}")
 
-    return results
+    return results, scenario0_data
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 '''
-BLOCK 10: Results Aggregation and Output
+BLOCK 10: MTP-2 Style Detailed Output
+
+Print per-leg charging strategy analysis for scenario 0, matching the
+output format of MTP-2's EOTARG.py (lines 491–545).
+'''
+
+def print_mtp2_detail(scenario_data, route_ids, B_max, D,
+                      wall_s, cpu_s, peak_mb, solver_name):
+    '''
+    Print MTP-2 style detailed charging strategy analysis for scenario 0.
+
+    scenario_data : result dict from run_dp() for scenario 0
+    route_ids     : list of node IDs in the route
+    B_max         : battery capacity (kWh)
+    D             : time deadline (minutes)
+    wall_s        : wall-clock time (seconds)
+    cpu_s         : CPU time (seconds)
+    peak_mb       : peak memory (MB)
+    solver_name   : short label for the header
+    '''
+    plan       = scenario_data['charging_plan']
+    total_cost = scenario_data['total_cost']
+    total_time = scenario_data['total_time']
+    feasible   = scenario_data['feasible']
+
+    charges = [p for p in plan if p.get('action') == 'charge']
+
+    print("\n" + "=" * 62)
+    print(f"  {solver_name} — Scenario 0 Detailed Analysis")
+    print("=" * 62)
+
+    if feasible:
+        print("\n--- OPTIMAL SOLUTION FOUND ---\n")
+    else:
+        print("\n--- SOLUTION NOT FOUND ---\n")
+
+    # ── OPTIMIZATION RESULTS ──────────────────────────────────────────────
+    total_time_h = total_time / 60.0
+    time_util    = (total_time / D * 100.0) if D > 0 else 0.0
+    print("OPTIMIZATION RESULTS:")
+    print(f"   Minimum Total Cost: ${total_cost:.2f}")
+    print(f"   Total Route Time: {total_time_h:.2f} hours")
+    print(f"   Time Utilization: {time_util:.1f}% of deadline")
+
+    # ── COMPUTATIONAL PERFORMANCE ─────────────────────────────────────────
+    try:
+        cpu_pct = psutil.cpu_percent(interval=None)
+    except Exception:
+        cpu_pct = 0.0
+    print(f"\nCOMPUTATIONAL PERFORMANCE:")
+    print(f"   Wall-Clock Time: {wall_s:.3f} seconds")
+    print(f"   CPU Time: {cpu_s:.3f} seconds")
+    print(f"   Peak Memory Usage: {peak_mb:.2f} MB")
+    print(f"   CPU Load: {cpu_pct:.1f}%")
+
+    if feasible and charges:
+        # ── CHARGING STRATEGY ANALYSIS ────────────────────────────────────
+        print(f"\nCHARGING STRATEGY ANALYSIS:")
+        for entry in charges:
+            leg      = entry['leg']
+            from_id  = entry.get('from_node_id',
+                                 route_ids[leg] if leg < len(route_ids) else '?')
+            to_id    = entry.get('to_node_id',
+                                 route_ids[leg + 1] if leg + 1 < len(route_ids) else '?')
+            cs_id    = entry['cs_id']
+            raw_type = entry.get('cs_type', 'fast')
+            cs_label = raw_type.capitalize() + ' Charger'
+            arr_soc  = entry.get('arrival_soc', 0.0)
+            energy   = entry.get('energy_added', 0.0)
+            tgt_soc  = entry.get('target_soc', arr_soc + energy)
+            ch_time  = entry.get('charge_time', 0.0)
+            cost     = entry.get('charge_cost', energy * PRICE_PER_KWH)
+
+            print(f"\n   Leg {leg + 1} (Node {from_id} \u2192 Node {to_id}):")
+            print(f"      Detour to Station {cs_id} ({cs_label})")
+            print(f"      Arrival SOC: {arr_soc:.2f} kWh")
+            print(f"      Energy Purchased: {energy:.2f} kWh")
+            print(f"      Target SOC: {tgt_soc:.2f} kWh")
+            print(f"      Charging Time: {ch_time:.1f} minutes")
+            print(f"      Station Cost: ${cost:.2f}")
+
+        # ── CHARGING SUMMARY ──────────────────────────────────────────────
+        total_energy  = sum(p.get('energy_added', 0.0) for p in charges)
+        total_ch_time = sum(p.get('charge_time',  0.0) for p in charges)
+        total_ch_cost = sum(p.get('charge_cost',
+                                  p.get('energy_added', 0.0) * PRICE_PER_KWH)
+                            for p in charges)
+        avg_rate = total_energy / total_ch_time if total_ch_time > 0 else 0.0
+
+        print(f"\n   CHARGING SUMMARY:")
+        print(f"      Total Energy Purchased: {total_energy:.2f} kWh")
+        print(f"      Total Charging Time: {total_ch_time:.1f} minutes")
+        print(f"      Total Charging Cost: ${total_ch_cost:.2f}")
+        print(f"      Average Charging Rate: {avg_rate:.4f} kWh/min")
+
+    elif feasible:
+        print(f"\nCHARGING STRATEGY ANALYSIS:")
+        print(f"   No charging stops required — battery sufficient for full route.")
+
+    else:
+        print(f"\nDIAGNOSIS:")
+        print(f"   Scenario 0 was infeasible: no charging station could be reached")
+        print(f"   with the available SOC on one or more legs.")
+        print(f"\nRECOMMENDED PARAMETER ADJUSTMENTS:")
+        print(f"   - Increase B_max (current: {B_max:.2f} kWh) to extend vehicle range")
+        print(f"   - Reduce cons_rate to lower per-leg energy consumption")
+        print(f"   - Relax time deadline D (current: {D:.0f} min) to allow longer detours")
+        print(f"   - Add more charging stations or reposition existing ones")
+
+    print("=" * 62)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+'''
+BLOCK 11: Results Aggregation and Output
 
 Compute summary statistics (mean, std, min, max) over all scenarios,
 write to result/stochastic_exact_N{N}_S{S}.txt, and print a final banner.
@@ -934,14 +1064,22 @@ def main():
     base_speed = instance['speed']
 
     # ── run stochastic evaluation ─────────────────────────────────────────
-    results = stochastic_evaluation(
+    results, scenario0_data = stochastic_evaluation(
         instance, node_map, charge_fns,
         B_max, D, Tr, rho, num_scenarios,
         base_speed, monitor
     )
 
-    # ── stop monitor and write results ────────────────────────────────────
+    # ── stop monitor ──────────────────────────────────────────────────────
     wall_s, cpu_s, peak_mb = monitor.stop()
+
+    # ── MTP-2 style detailed output for scenario 0 ────────────────────────
+    if scenario0_data is not None:
+        print_mtp2_detail(scenario0_data, instance['route_ids'],
+                          B_max, D, wall_s, cpu_s, peak_mb,
+                          "S-FRVCP Exact DP")
+
+    # ── aggregate statistics and write result file ────────────────────────
     aggregate_and_write(results, N, num_scenarios, D, Tr, rho,
                         wall_s, cpu_s, peak_mb)
 
