@@ -165,7 +165,10 @@ def read_instance(N, instance_path):
     # line 9: base cons_rate
     file_cons_rate = float(lines[idx]); idx += 1
 
-    # line 10: CS node IDs (may be empty)
+    # line 10: empty vehicle mass (kg)
+    m_veh = float(lines[idx]); idx += 1
+
+    # line 11: CS node IDs (may be empty)
     cs_ids_line = lines[idx] if idx < len(lines) else ""; idx += 1
     cs_ids = list(map(int, cs_ids_line.split())) if cs_ids_line else []
 
@@ -194,6 +197,7 @@ def read_instance(N, instance_path):
         'speed'          : speed,
         'B_max'          : B_max,
         'cons_rate'      : file_cons_rate,
+        'm_veh'          : m_veh,
         'cs_list'        : cs_list,
     }
 
@@ -267,17 +271,18 @@ def euclidean(n1, n2):
     return math.sqrt((n2.x - n1.x) ** 2 + (n2.y - n1.y) ** 2)
 
 
-def energy_cost(alpha_k, w_k, dist):
+def energy_cost(alpha_k, m_veh, w_k, dist):
     '''
     Expected energy consumed on a single arc.
 
-    E[e_k] = alpha_k * w_k * dist
+    E[e_k] = alpha_k * (m_veh + w_k) * dist
 
     alpha_k : mean energy coefficient (kWh/km/kg) — scenario-specific
+    m_veh   : empty vehicle mass (kg)
     w_k     : residual load on this arc (kg)
     dist    : arc length (km)
     '''
-    return alpha_k * w_k * dist                            # deterministic mean cost
+    return alpha_k * (m_veh + w_k) * dist                 # deterministic mean cost
 
 
 def travel_time(dist, speed):
@@ -386,6 +391,7 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
     route_ids  = instance['route_ids']              # list of node IDs in the route
     w          = instance['residual_loads']         # residual loads per leg
     cs_list    = instance['cs_list']                # charging station info
+    m_veh      = instance['m_veh']                  # empty vehicle mass (kg)
 
     n_legs = len(route_ids) - 1                     # number of arcs in the route
 
@@ -440,7 +446,7 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
         w_k       = w[k]                             # residual load
 
         d_direct  = d_route[k]                       # direct arc distance
-        e_direct  = energy_cost(a_k, w_k, d_direct)  # energy consumed directly
+        e_direct  = energy_cost(a_k, m_veh, w_k, d_direct)  # energy consumed directly
         t_direct  = travel_time(d_direct, v_k)       # time for direct travel
 
         # Option A: travel direct (no charging detour)
@@ -460,8 +466,8 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
             d_to_cs   = euclidean(from_node, cs_node)      # distance to CS
             d_cs_next = euclidean(cs_node, to_node)        # distance CS → next node
 
-            e_to_cs   = energy_cost(a_k, w_k, d_to_cs)    # energy to reach CS
-            e_cs_next = energy_cost(a_k, w_k, d_cs_next)  # energy CS → next node
+            e_to_cs   = energy_cost(a_k, m_veh, w_k, d_to_cs)    # energy to reach CS
+            e_cs_next = energy_cost(a_k, m_veh, w_k, d_cs_next)  # energy CS → next node
 
             t_to_cs   = travel_time(d_to_cs, v_k)         # travel time to CS
             t_cs_next = travel_time(d_cs_next, v_k)       # travel time CS → next
@@ -518,7 +524,7 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
         from_node = route_nodes[k]
         to_node   = route_nodes[k + 1]
         d_direct  = d_route[k]
-        e_direct  = energy_cost(a_k, w_k, d_direct)
+        e_direct  = energy_cost(a_k, m_veh, w_k, d_direct)
 
         if act == 'direct':
             # travel directly without charging
@@ -541,8 +547,8 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
 
             d_to_cs   = euclidean(from_node, cs_node)
             d_cs_next = euclidean(cs_node, to_node)
-            e_to_cs   = energy_cost(a_k, w_k, d_to_cs)
-            e_cs_next = energy_cost(a_k, w_k, d_cs_next)
+            e_to_cs   = energy_cost(a_k, m_veh, w_k, d_to_cs)
+            e_cs_next = energy_cost(a_k, m_veh, w_k, d_cs_next)
             t_to_cs   = travel_time(d_to_cs, v_k)
             t_cs_next = travel_time(d_cs_next, v_k)
 
