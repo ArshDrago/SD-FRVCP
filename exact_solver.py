@@ -231,20 +231,22 @@ def parse_xml(xml_path):
     root = tree.getroot()
 
     node_map = {}
-    for node_elem in root.iter('node'):
+    for node_elem in root.findall(".//network/nodes/node"):
         nid  = int(node_elem.get('id'))
         ntyp = int(node_elem.get('type'))
         cx   = float(node_elem.find('cx').text)   # X-coordinate
         cy   = float(node_elem.find('cy').text)   # Y-coordinate
         node_map[nid] = Node(nid, cx, cy, ntyp)
 
+    vehicle_profile = root.find('.//vehicle_profile')
+    custom = vehicle_profile.find("custom")
     charge_fns = {}
-    for fn_elem in root.iter('function'):
-        cs_type = fn_elem.get('cs_type')                  # attribute is 'cs_type' in Montoya XML
+    for function in custom.findall(".//charging_functions/function"):
+        cs_type = function.get("cs_type")
         bps = []
-        for bp in fn_elem.findall('breakpoint'):
-            bl = float(bp.find('battery_level').text) / 1000.0  # Wh → kWh
-            ct = float(bp.find('charging_time').text)   # time to reach that level (min)
+        for bp in function.findall("breakpoint"):
+            bl = float(bp.findtext("battery_level")) / 1000.0  # Wh → kWh
+            ct = float(bp.findtext("charging_time"))            # time (min)
             bps.append((bl, ct))
         bps.sort(key=lambda x: x[0])                    # ascending battery level
         charge_fns[cs_type] = bps

@@ -121,19 +121,19 @@ def parse_xml(xml_path, N, n_cs):
 
     # ── extract all nodes ──────────────────────────────────────────────────
     all_nodes = []
-    for node_elem in root.iter('node'):
+    for node_elem in root.findall(".//network/nodes/node"):
         node_id   = int(node_elem.get('id'))
         node_type = int(node_elem.get('type'))
         cx        = float(node_elem.find('cx').text)   # X-coordinate
         cy        = float(node_elem.find('cy').text)   # Y-coordinate
-        n = Node(node_id, cx, cy, node_type)
-        if node_type == 2:                             # charging station
-            cs_type_elem = node_elem.find('.//custom/cs_type')
+        node_obj  = Node(node_id, cx, cy, node_type)
+        if node_type == 2:  # CS node: read cs_type from <custom>
+            cs_type_elem = node_elem.find(".//custom/cs_type")
             if cs_type_elem is not None:
-                n.charge_fn_type = cs_type_elem.text  # e.g. 'fast', 'normal', 'slow'
+                node_obj.charge_fn_type = cs_type_elem.text
             else:
-                n.charge_fn_type = DEFAULT_CS_TYPE    # fallback if tag missing
-        all_nodes.append(n)
+                node_obj.charge_fn_type = 'fast'  # fallback if tag missing
+        all_nodes.append(node_obj)
 
     # ── separate by type ──────────────────────────────────────────────────
     depot_list   = [n for n in all_nodes if n.type == 0]   # exactly one depot
@@ -161,34 +161,30 @@ def parse_xml(xml_path, N, n_cs):
     demands = {}
     for req_elem in root.iter('request'):
         nid      = int(req_elem.get('node'))
-        qty_elem = req_elem.find('quantity')        # Montoya uses <quantity> or <demand>
-        if qty_elem is None:
-            qty_elem = req_elem.find('demand')
-        if qty_elem is not None:
-            demands[nid] = float(qty_elem.text)     # demand quantity in kg
+        qty_elem = req_elem.find('quantity')
+        quantity = float(qty_elem.text) if qty_elem is not None else 0.0
+        demands[nid] = quantity
 
     # ── extract fleet / vehicle parameters ────────────────────────────────
-    vp = root.find('.//vehicle_profile')
-    speed_elem = vp.find('speed_factor')            # try directly under vehicle_profile
-    if speed_elem is None:
-        speed_elem = vp.find('.//speed_factor')     # fallback: search deeper
-    speed_factor = float(speed_elem.text)           # speed factor (km/h in Montoya)
-    B_max = float(vp.find('.//custom/battery_capacity').text) / 1000.0  # Wh → kWh
-    cons_rate = DEFAULT_CONS_RATE                   # kWh/km/kg — not in Montoya XML; use model default
+    vehicle_profile = root.find('.//vehicle_profile')
+    speed_factor    = float(vehicle_profile.findtext("speed_factor"))       # speed (km/min)
+    custom          = vehicle_profile.find("custom")
+    B_max           = float(custom.findtext("battery_capacity")) / 1000.0  # Wh → kWh
+    cons_rate       = 0.000025                                              # hardcoded default
 
     # ── extract charging functions (piecewise linear breakpoints) ─────────
     charge_fns = {}
-    for fn_elem in root.iter('function'):
-        cs_type = fn_elem.get('cs_type')                    # attribute is 'cs_type' in Montoya XML
+    for function in custom.findall(".//charging_functions/function"):
+        cs_type = function.get("cs_type")                    # CS type label
         bps = []
-        for bp in fn_elem.findall('breakpoint'):
-            bl = float(bp.find('battery_level').text) / 1000.0  # Wh → kWh
-            ct = float(bp.find('charging_time').text)       # charging time (min)
+        for bp in function.findall("breakpoint"):
+            bl = float(bp.findtext("battery_level")) / 1000.0  # Wh → kWh
+            ct = float(bp.findtext("charging_time"))           # charging time (min)
             bps.append((bl, ct))
-        bps.sort(key=lambda x: x[0])                        # sort by battery level
+        bps.sort(key=lambda x: x[0])                          # sort by battery level
         charge_fns[cs_type] = bps
 
-    # each CS node already has charge_fn_type set from its <custom><cs_type> tag (see node loop above)
+    # cs_type already assigned from XML <custom><cs_type> during node parsing
 
     return depot, customers, cs_nodes, demands, speed_factor, B_max, cons_rate, charge_fns
 
