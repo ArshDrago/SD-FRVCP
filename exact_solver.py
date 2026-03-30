@@ -55,8 +55,8 @@ def parse_args():
         n_cs          = int(sys.argv[2])        # number of charging stations
         xml_path      = sys.argv[3]             # path to Montoya XML
         cons_rate     = float(sys.argv[4])      # base energy consumption rate
-        D             = float(sys.argv[5])      # time deadline (min)
-        Tr            = float(sys.argv[6])      # tardiness reference time (min)
+        D_hours       = float(sys.argv[5])      # time deadline (hours)
+        Tr_hours      = float(sys.argv[6])      # tardiness reference time (hours)
         rho           = float(sys.argv[7])      # tardiness penalty ($/min)
         num_scenarios = int(sys.argv[8])        # Monte Carlo sample size
         epsilon       = float(sys.argv[9])      # convergence tolerance
@@ -64,8 +64,13 @@ def parse_args():
         print(f"[ERROR] Argument parse error: {exc}")
         sys.exit(1)
 
+    # Convert hours → minutes for internal use
+    D  = D_hours  * 60.0
+    Tr = Tr_hours * 60.0
+
     return dict(N=N, n_cs=n_cs, xml_path=xml_path, cons_rate=cons_rate,
-                D=D, Tr=Tr, rho=rho, num_scenarios=num_scenarios, epsilon=epsilon)
+                D=D, Tr=Tr, rho=rho, num_scenarios=num_scenarios, epsilon=epsilon,
+                D_hours=D_hours, Tr_hours=Tr_hours)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -244,6 +249,9 @@ def parse_xml(xml_path):
 
     vehicle_profile = root.find('.//vehicle_profile')
     custom = vehicle_profile.find("custom")
+    # XML battery capacity in kWh (used to scale charging functions)
+    xml_battery_cap_kwh = float(custom.findtext("battery_capacity")) / 1000.0
+
     charge_fns = {}
     for function in custom.findall(".//charging_functions/function"):
         cs_type = function.get("cs_type")
@@ -255,7 +263,7 @@ def parse_xml(xml_path):
         bps.sort(key=lambda x: x[0])                    # ascending battery level
         charge_fns[cs_type] = bps
 
-    return node_map, charge_fns
+    return node_map, charge_fns, xml_battery_cap_kwh
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -894,7 +902,7 @@ def print_mtp2_detail(scenario_data, route_ids, B_max, D,
             ch_time  = entry.get('charge_time', 0.0)
             cost     = entry.get('charge_cost', energy * PRICE_PER_KWH)
 
-            print(f"\n   Leg {leg + 1} (Node {from_id} \u2192 Node {to_id}):")
+            print(f"\n   Leg {leg + 1} (Node {from_id} -> Node {to_id}):")
             print(f"      Detour to Station {cs_id} ({cs_label})")
             print(f"      Arrival SOC: {arr_soc:.2f} kWh")
             print(f"      Energy Purchased: {energy:.2f} kWh")
@@ -1051,17 +1059,31 @@ def main():
     # ── parse XML for node coordinates and charging functions ─────────────
     print(f"\n  Parsing XML      : {xml_path}")
     try:
-        node_map, charge_fns = parse_xml(xml_path)
+        node_map, charge_fns, xml_battery_cap_kwh = parse_xml(xml_path)
     except FileNotFoundError as exc:
         print(exc)
         sys.exit(1)
 
     print(f"  Nodes in XML     : {len(node_map)}")
     print(f"  Charging fn types: {list(charge_fns.keys())}")
-    print("-" * 60)
 
     B_max      = instance['B_max']
     base_speed = instance['speed']
+
+    # ── scale charging function breakpoints to match actual B_max ─────────
+    # The XML breakpoints are calibrated for the XML's battery capacity
+    # (e.g. 16 kWh).  If B_max differs (e.g. 77.75 kWh), scale both the
+    # battery-level and charging-time axes proportionally.
+    if xml_battery_cap_kwh > 0 and abs(B_max - xml_battery_cap_kwh) > 0.01:
+        scale = B_max / xml_battery_cap_kwh
+        print(f"  Scaling charge fns: XML {xml_battery_cap_kwh:.2f} kWh "
+              f"-> B_max {B_max:.2f} kWh  (x{scale:.4f})")
+        for cs_type in charge_fns:
+            charge_fns[cs_type] = [
+                (bl * scale, ct * scale) for bl, ct in charge_fns[cs_type]
+            ]
+
+    print("-" * 60)
 
     # ── run stochastic evaluation ─────────────────────────────────────────
     results, scenario0_data = stochastic_evaluation(

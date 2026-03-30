@@ -10,8 +10,10 @@
 #   CONS_RATE=0.000025, RHO=50.0, NUM_SCENARIOS=100, EPSILON=0.05
 #
 # Auto-scaling (applied when D / TR are NOT explicitly provided):
-#   D  = 150 * N   (e.g. N=10 -> D=1500, N=50 -> D=7500, N=100 -> D=15000)
-#   TR = D / 5     (e.g. N=10 -> TR=300,  N=50 -> TR=1500, N=100 -> TR=3000)
+#   D  = 2.5 * N   hours (e.g. N=10 -> D=25h, N=50 -> D=125h, N=100 -> D=250h)
+#   TR = D / 5     hours (e.g. N=10 -> TR=5h,  N=50 -> TR=25h, N=100 -> TR=50h)
+#
+# D and TR are specified in HOURS.
 
 set -e
 
@@ -27,7 +29,7 @@ EPSILON=${9:-0.05}
 
 # Auto-scale D and TR when not explicitly provided
 if [ -z "$D_ARG" ]; then
-    D=$((150 * N))
+    D=$(echo "2.5 * $N" | bc)
     D_AUTO=1
 else
     D=$D_ARG
@@ -35,7 +37,7 @@ else
 fi
 
 if [ -z "$TR_ARG" ]; then
-    TR=$((D / 5))
+    TR=$(echo "$D / 5" | bc -l | xargs printf '%.2f')
     TR_AUTO=1
 else
     TR=$TR_ARG
@@ -45,13 +47,13 @@ fi
 echo "=== S-FRVCP Pipeline ==="
 echo "Nodes (N): $N  |  Charging Stations (N_CS): $N_CS"
 echo "XML: $XML"
-echo "Cons rate: $CONS_RATE  |  Deadline D: $D  |  Tr: $TR  |  Rho: $RHO"
+echo "Cons rate: $CONS_RATE  |  Deadline D: ${D}h  |  Tr: ${TR}h  |  Rho: $RHO"
 echo "Scenarios: $NUM_SCENARIOS  |  Epsilon: $EPSILON"
 if [ "$D_AUTO" -eq 1 ]; then
-    echo "(D auto-scaled: 150 x $N = $D)"
+    echo "(D auto-scaled: 2.5 x $N = ${D}h)"
 fi
 if [ "$TR_AUTO" -eq 1 ]; then
-    echo "(TR auto-scaled: D / 5 = $TR)"
+    echo "(TR auto-scaled: D / 5 = ${TR}h)"
 fi
 
 echo ""

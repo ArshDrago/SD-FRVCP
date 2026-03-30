@@ -10,9 +10,11 @@
 #   N=10, N_CS=5, XML=montoya/tc2c320s38ct4.xml
 #   CONS_RATE=0.000025, RHO=50.0, NUM_SCENARIOS=100, EPSILON=0.05
 #
+# D and TR are specified in HOURS.
+#
 # Auto-scaling (applied when -D / -TR are NOT explicitly provided):
-#   D  = 150 * N   (e.g. N=10 -> D=1500, N=50 -> D=7500, N=100 -> D=15000)
-#   TR = D / 5     (e.g. N=10 -> TR=300,  N=50 -> TR=1500, N=100 -> TR=3000)
+#   D  = 2.5 * N   hours (e.g. N=10 -> D=25h, N=50 -> D=125h, N=100 -> D=250h)
+#   TR = D / 5     hours (e.g. N=10 -> TR=5h,  N=50 -> TR=25h, N=100 -> TR=50h)
 
 param(
     [int]   $N            = 10,
@@ -30,22 +32,22 @@ $ErrorActionPreference = "Stop"
 
 # Auto-scale D and TR when not explicitly provided by the caller
 if (-not $PSBoundParameters.ContainsKey('D')) {
-    $D = 150 * $N
+    $D = 2.5 * $N
 }
 if (-not $PSBoundParameters.ContainsKey('TR')) {
-    $TR = [math]::Floor($D / 5)
+    $TR = [math]::Round($D / 5, 2)
 }
 
 Write-Host "=== S-FRVCP Pipeline ==="
 Write-Host "Nodes (N): $N  |  Charging Stations (N_CS): $N_CS"
 Write-Host "XML: $XML"
-Write-Host "Cons rate: $CONS_RATE  |  Deadline D: $D  |  Tr: $TR  |  Rho: $RHO"
+Write-Host "Cons rate: $CONS_RATE  |  Deadline D: ${D}h  |  Tr: ${TR}h  |  Rho: $RHO"
 Write-Host "Scenarios: $NUM_SCENARIOS  |  Epsilon: $EPSILON"
 if (-not $PSBoundParameters.ContainsKey('D')) {
-    Write-Host "(D auto-scaled: 150 x $N = $D)"
+    Write-Host "(D auto-scaled: 2.5 x $N = ${D}h)"
 }
 if (-not $PSBoundParameters.ContainsKey('TR')) {
-    Write-Host "(TR auto-scaled: D / 5 = $TR)"
+    Write-Host "(TR auto-scaled: D / 5 = ${TR}h)"
 }
 
 Write-Host ""
