@@ -215,10 +215,10 @@ def parse_xml(xml_path):
 
     charge_fns = {}
     for fn_elem in root.iter('function'):
-        cs_type = fn_elem.get('type')
+        cs_type = fn_elem.get('cs_type')                  # attribute is 'cs_type' in Montoya XML
         bps = []
         for bp in fn_elem.findall('breakpoint'):
-            bl = float(bp.find('battery_level').text)   # battery level (kWh)
+            bl = float(bp.find('battery_level').text) / 1000.0  # Wh → kWh
             ct = float(bp.find('charging_time').text)   # charging time (min)
             bps.append((bl, ct))
         bps.sort(key=lambda x: x[0])
