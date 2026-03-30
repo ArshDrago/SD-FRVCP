@@ -140,7 +140,11 @@ def read_instance(N, instance_path):
 
     speed          = float(lines[idx]); idx += 1
     B_max          = float(lines[idx]); idx += 1
+    # line 9: base cons_rate
     file_cons_rate = float(lines[idx]); idx += 1
+
+    # line 10: empty vehicle mass (kg)
+    m_veh = float(lines[idx]); idx += 1
 
     cs_ids_line = lines[idx] if idx < len(lines) else ""; idx += 1
     cs_ids      = list(map(int, cs_ids_line.split())) if cs_ids_line else []
@@ -169,6 +173,7 @@ def read_instance(N, instance_path):
         'speed'          : speed,
         'B_max'          : B_max,
         'cons_rate'      : file_cons_rate,
+        'm_veh'          : m_veh,
         'cs_list'        : cs_list,
     }
 
@@ -256,9 +261,9 @@ def euclidean_nodes(n1, n2):
     return math.sqrt((n2.x - n1.x) ** 2 + (n2.y - n1.y) ** 2)
 
 
-def energy_needed(alpha_k, w_k, dist):
-    '''Energy consumed on an arc: alpha_k * w_k * dist (kWh).'''
-    return alpha_k * w_k * dist
+def energy_needed(alpha_k, m_veh, w_k, dist):
+    '''Energy consumed on an arc: alpha_k * (m_veh + w_k) * dist (kWh).'''
+    return alpha_k * (m_veh + w_k) * dist
 
 
 def travel_time_min(dist, speed):
@@ -321,6 +326,7 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
     route_ids  = instance['route_ids']
     w          = instance['residual_loads']
     cs_list    = instance['cs_list']
+    m_veh      = instance['m_veh']                  # empty vehicle mass (kg)
 
     safety_margin = epsilon * B_max                        # extra SOC buffer
 
@@ -356,7 +362,7 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
         w_k       = w[k]                   # residual load this leg (kg)
 
         d_direct  = euclidean_nodes(from_node, to_node)    # direct arc distance
-        e_direct  = energy_needed(a_k, w_k, d_direct)      # energy for direct travel
+        e_direct  = energy_needed(a_k, m_veh, w_k, d_direct)      # energy for direct travel
 
         # check if direct travel is feasible with safety margin
         if soc - e_direct >= B_min + safety_margin:
@@ -373,7 +379,7 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
 
             for c_idx, cs_node in enumerate(cs_node_objs):
                 d_to_cs  = euclidean_nodes(from_node, cs_node)   # distance to CS
-                e_to_cs  = energy_needed(a_k, w_k, d_to_cs)     # energy to reach CS
+                e_to_cs  = energy_needed(a_k, m_veh, w_k, d_to_cs)     # energy to reach CS
 
                 if soc - e_to_cs < B_min:
                     continue                                      # CS unreachable
@@ -401,8 +407,8 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
 
             d_to_cs    = euclidean_nodes(from_node, cs_node)
             d_cs_next  = euclidean_nodes(cs_node, to_node)
-            e_to_cs    = energy_needed(a_k, w_k, d_to_cs)
-            e_cs_next  = energy_needed(a_k, w_k, d_cs_next)
+            e_to_cs    = energy_needed(a_k, m_veh, w_k, d_to_cs)
+            e_cs_next  = energy_needed(a_k, m_veh, w_k, d_cs_next)
             t_to_cs    = travel_time_min(d_to_cs, scenario_speed)
             t_cs_next  = travel_time_min(d_cs_next, scenario_speed)
 

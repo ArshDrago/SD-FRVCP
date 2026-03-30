@@ -13,7 +13,8 @@ battery safety constraint.
 | Component | Model |
 |---|---|
 | Travel speed | `speed_k ~ N(v_base, σ_k · v_base)` per arc |
-| Energy consumption | `alpha_k ~ alpha_base · (1 + N(0, γ_k))` per arc |
+| Energy coefficient | `alpha_k ~ alpha_base · (1 + N(0, γ_k))` per arc |
+| Energy consumption | `e_k = alpha_k · (m_veh + w_k) · d_k` per arc |
 | Charging queue wait | `queue_wait_c ~ Exponential(λ_type)` per CS |
 
 ### Solution Methods
@@ -88,6 +89,37 @@ All scripts share the same nine CLI arguments (in order):
 | 9 | `epsilon` | 0.05 | Safety margin fraction (heuristic only) |
 
 The preprocessor (`preprocess_instance.py`) only uses args 1–3.
+
+---
+
+## Instance File Format
+
+`preprocess_instance.py` writes `instances/instance_N{N}.txt` in the following format:
+
+```
+Line 1 : N n_cs
+Line 2 : route node IDs (space-separated)
+Line 3 : residual loads w[k] (space-separated floats, kg)
+Line 4 : alpha_ij per-leg vector (space-separated floats)
+Line 5 : sigma_speed_ij per-leg vector (space-separated floats)
+Line 6 : gamma_ij per-leg vector (space-separated floats)
+Line 7 : queue_lambda_slow queue_lambda_normal queue_lambda_fast
+Line 8 : speed (km/min)
+Line 9 : B_max (kWh)
+Line 10: cons_rate (kWh/km/kg)
+Line 11: m_veh (empty vehicle mass, kg)
+Line 12: CS node IDs (space-separated)
+Line 13+: CS coordinates "cs_id x y charge_fn_type" (one per line)
+```
+
+The energy formula used by both solvers is:
+
+```
+e_k = alpha_k * (m_veh + w_k) * d_k
+```
+
+where `m_veh = 3500` kg is the empty vehicle mass, `w_k` is the residual cargo payload on leg k,
+and `d_k` is the arc length.  Customer payloads are synthetic (uniform random 20–100 kg, seed 12345).
 
 ---
 

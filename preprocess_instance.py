@@ -107,6 +107,7 @@ def parse_xml(xml_path, N, n_cs):
     speed        : float  (vehicle speed, km/min)
     B_max        : float  (battery capacity, kWh)
     cons_rate    : float  (energy consumption rate, kWh/km/kg)
+    m_veh        : float  (empty vehicle mass, kg)
     charge_fns   : dict{cs_id: list[(battery_level, charging_time)]}
     '''
     if not os.path.exists(xml_path):
@@ -157,13 +158,10 @@ def parse_xml(xml_path, N, n_cs):
     customers = cust_list[:N]            # take first N customers
     cs_nodes  = cs_list[:n_cs]           # take first n_cs charging stations
 
-    # ── extract demands from <requests> ───────────────────────────────────
-    demands = {}
-    for req_elem in root.iter('request'):
-        nid      = int(req_elem.get('node'))
-        qty_elem = req_elem.find('quantity')
-        quantity = float(qty_elem.text) if qty_elem is not None else 0.0
-        demands[nid] = quantity
+    # ── generate synthetic payloads (Montoya XML has no <quantity> element) ──
+    # Match MTP-2: random.Random(12345).randint(20, 100) kg per customer node.
+    payload_rng = random.Random(12345)
+    demands = {n.id: payload_rng.randint(20, 100) for n in cust_list}
 
     # ── extract fleet / vehicle parameters ────────────────────────────────
     vehicle_profile = root.find('.//vehicle_profile')
@@ -171,6 +169,7 @@ def parse_xml(xml_path, N, n_cs):
     custom          = vehicle_profile.find("custom")
     B_max           = float(custom.findtext("battery_capacity")) / 1000.0  # Wh → kWh
     cons_rate       = 0.000025                                              # hardcoded default
+    m_veh           = 3500.0                                                # empty vehicle mass (kg)
 
     # ── extract charging functions (piecewise linear breakpoints) ─────────
     charge_fns = {}
@@ -186,7 +185,7 @@ def parse_xml(xml_path, N, n_cs):
 
     # cs_type already assigned from XML <custom><cs_type> during node parsing
 
-    return depot, customers, cs_nodes, demands, speed_factor, B_max, cons_rate, charge_fns
+    return depot, customers, cs_nodes, demands, speed_factor, B_max, cons_rate, m_veh, charge_fns
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -290,13 +289,14 @@ File format (line-by-line):
   Line 8 : speed (km/min)
   Line 9 : B_max (kWh)
   Line 10: cons_rate (kWh/km/kg)
-  Line 11: CS node IDs (space-separated)
-  Line 12+: CS coordinates "cs_id x y charge_fn_type" (one per line)
+  Line 11: m_veh (empty vehicle mass, kg)
+  Line 12: CS node IDs (space-separated)
+  Line 13+: CS coordinates "cs_id x y charge_fn_type" (one per line)
 '''
 
 def write_instance(filepath, N, n_cs, route, residual_loads,
                    alpha, sigma_speed, gamma,
-                   speed, B_max, cons_rate,
+                   speed, B_max, cons_rate, m_veh,
                    cs_nodes):
     '''Write all instance data to filepath.'''
     os.makedirs(os.path.dirname(filepath), exist_ok=True)   # ensure directory exists
@@ -337,13 +337,16 @@ def write_instance(filepath, N, n_cs, route, residual_loads,
         # line 10: base consumption rate
         f.write(f"{cons_rate:.8f}\n")
 
-        # line 11: CS node IDs
+        # line 11: empty vehicle mass (kg)
+        f.write(f"{m_veh:.1f}\n")
+
+        # line 12: CS node IDs
         if cs_nodes:
             f.write(" ".join(str(cs.id) for cs in cs_nodes) + "\n")
         else:
             f.write("\n")
 
-        # lines 12+: CS details (one per line)
+        # lines 13+: CS details (one per line)
         for cs in cs_nodes:
             fn_type = getattr(cs, 'charge_fn_type', 'fast')   # default to fast
             f.write(f"{cs.id} {cs.x:.6f} {cs.y:.6f} {fn_type}\n")
@@ -373,7 +376,7 @@ def main():
 
     # ── parse XML ─────────────────────────────────────────────────────────
     try:
-        depot, customers, cs_nodes, demands, speed, B_max, cons_rate, charge_fns = \
+        depot, customers, cs_nodes, demands, speed, B_max, cons_rate, m_veh, charge_fns = \
             parse_xml(xml_path, N, n_cs)
     except FileNotFoundError as exc:
         print(exc)
@@ -386,6 +389,7 @@ def main():
     print(f"  Speed factor        : {speed:.4f} km/min")
     print(f"  Battery capacity    : {B_max:.4f} kWh")
     print(f"  Consumption rate    : {cons_rate:.6f} kWh/km/kg")
+    print(f"  Vehicle mass (m_veh): {m_veh:.0f} kg")
     print(f"  Charging fn types   : {list(charge_fns.keys())}")
     print("-" * 60)
 
@@ -412,7 +416,7 @@ def main():
     out_path = os.path.join("instances", f"instance_N{N}.txt")
     write_instance(out_path, N, n_cs, route, residual_loads,
                    alpha, sigma_speed, gamma,
-                   speed, B_max, cons_rate, cs_nodes)
+                   speed, B_max, cons_rate, m_veh, cs_nodes)
 
     print(f"  Instance file       : {out_path}")
     print("=" * 60)
