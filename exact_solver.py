@@ -17,8 +17,8 @@ Arguments:
     n_cs          : number of charging stations
     xml_path      : path to Montoya XML file
     cons_rate     : base energy consumption rate (kWh/km/kg)
-    D             : time deadline (minutes)
-    Tr            : time at which tardiness penalty begins (minutes)
+    D             : time deadline (hours) — converted to minutes internally
+    Tr            : time at which tardiness penalty begins (hours) — converted to minutes internally
     rho           : tardiness penalty coefficient ($/min)
     num_scenarios : number of Monte Carlo scenarios
     epsilon       : convergence tolerance (unused by DP, reserved)

@@ -60,11 +60,24 @@ pip install -r requirements.txt
 #    montoya/tc2c320s38ct4.xml
 #    Dataset: https://w1.cirrelt.ca/~vidalt/en/VRP-resources.html
 
-# 3. Run the full pipeline (10 customers, 5 CS, 100 scenarios)
+# 3. Run the full pipeline (10 customers, 5 CS, auto-scaled deadline)
 bash run.sh 10 5
 
-# Or with all defaults explicit:
-bash run.sh 10 5 montoya/tc2c320s38ct4.xml 0.000025 1500 300 50.0 100 0.05
+# Or with all arguments explicit (D and TR are in HOURS):
+bash run.sh 10 5 montoya/tc2c320s38ct4.xml 0.000025 25 5 50.0 100 0.05
+```
+
+On Windows (PowerShell):
+
+```powershell
+# Auto-scaled deadline
+.\run.ps1 -N 10 -N_CS 5
+
+# All parameters explicit
+.\run.ps1 -N 10 -N_CS 5 -D 25 -TR 5 -RHO 50.0 -NUM_SCENARIOS 100 -EPSILON 0.05
+
+# Large run: 100 customers, 38 CS, custom deadline
+.\run.ps1 -N 100 -N_CS 38 -D 400 -TR 13 -RHO 75.0 -NUM_SCENARIOS 500 -EPSILON 0.03
 ```
 
 Results are written to `result/stochastic_exact_N10_S100.txt` and
@@ -82,11 +95,15 @@ All scripts share the same nine CLI arguments (in order):
 | 2 | `n_cs` | 5 | Number of charging stations to include |
 | 3 | `xml_path` | `montoya/tc2c320s38ct4.xml` | Path to Montoya XML dataset |
 | 4 | `cons_rate` | 0.000025 | Base energy consumption (kWh/km/kg) |
-| 5 | `D` | 1500 | Hard time deadline (minutes) |
-| 6 | `Tr` | 300 | Tardiness reference time (minutes) |
+| 5 | `D` | auto (2.5 × N hours) | Hard time deadline (**hours**; e.g. N=10 → 25 h) |
+| 6 | `Tr` | auto (D / 5 hours) | Tardiness reference time (**hours**; e.g. N=10 → 5 h) |
 | 7 | `rho` | 50.0 | Tardiness penalty coefficient ($/min) |
 | 8 | `num_scenarios` | 100 | Number of Monte Carlo scenarios |
 | 9 | `epsilon` | 0.05 | Safety margin fraction (heuristic only) |
+
+> **Note:** `D` and `Tr` are always specified and passed in **hours**.  The Python solvers
+> convert them to minutes internally (`D_min = D_hours × 60`).  When omitted from
+> `run.ps1` / `run.sh`, they are auto-scaled: `D = 2.5 × N` hours, `Tr = D / 5` hours.
 
 The preprocessor (`preprocess_instance.py`) only uses args 1–3.
 
