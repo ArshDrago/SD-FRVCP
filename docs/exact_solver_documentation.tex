@@ -1,0 +1,1178 @@
+% ===========================================================================
+%  exact_solver_documentation.tex
+%  Comprehensive Academic Documentation for exact_solver.py
+%  Repository: ArshDrago/SD-FRVCP
+%  Compile with pdflatex (or upload to Overleaf as-is).
+% ===========================================================================
+\documentclass[11pt,a4paper]{article}
+
+% ── Packages ────────────────────────────────────────────────────────────────
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts,amsthm}
+\usepackage{mathtools}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,shapes.geometric,decorations.pathreplacing,fit}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{microtype}
+
+% ── Listing style for Python ─────────────────────────────────────────────────
+\definecolor{codegreen}{rgb}{0,0.55,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.97,0.97,0.97}
+
+\lstdefinestyle{pythonstyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{blue}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=4,
+    language=Python
+}
+\lstset{style=pythonstyle}
+
+% ── Headers / Footers ────────────────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textit{S-FRVCP Exact Solver Documentation}}
+\rhead{\textit{ArshDrago/SD-FRVCP}}
+\cfoot{\thepage}
+
+% ── Theorem environments ─────────────────────────────────────────────────────
+\newtheorem{definition}{Definition}[section]
+\newtheorem{proposition}{Proposition}[section]
+\newtheorem{remark}{Remark}[section]
+
+% ── Macros ───────────────────────────────────────────────────────────────────
+\newcommand{\Bmax}{B_{\max}}
+\newcommand{\Bmin}{B_{\min}}
+\newcommand{\Bsoc}{B_{\mathrm{soc}}}
+\newcommand{\mveh}{m_{\mathrm{veh}}}
+\newcommand{\Earc}[2]{E_{#1,#2}}
+\newcommand{\tarcm}[2]{t_{#1,#2}}
+\newcommand{\dalpha}{\alpha}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+
+% ── Title ────────────────────────────────────────────────────────────────────
+\title{%
+  \textbf{Stochastic Dynamic Fixed-Route Vehicle Charging Problem}\\[0.4em]
+  \large Mathematical Model and Solver Documentation for \texttt{exact\_solver.py}\\[0.3em]
+  \normalsize Repository: \href{https://github.com/ArshDrago/SD-FRVCP}{\texttt{ArshDrago/SD-FRVCP}}
+}
+\author{ArshDrago}
+\date{\today}
+
+% ============================================================================
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================================
+
+The \emph{Stochastic Fixed-Route Vehicle Charging Problem} (S-FRVCP) models the
+operational challenge faced by a battery electric vehicle (BEV) that must serve
+a fixed sequence of customers while managing its energy level under uncertainty.
+Unlike the classical deterministic FRVCP, the S-FRVCP acknowledges that
+real-world driving involves \emph{stochastic energy consumption} (due to load
+variability, road grade, and driving style) and \emph{stochastic travel
+speeds} (due to traffic), as well as \emph{random queue waits} at charging
+stations.
+
+The solver documented here, \texttt{exact\_solver.py}, implements a
+\textbf{backward-induction dynamic programming} (DP) algorithm wrapped in a
+\textbf{Monte Carlo sampling} loop to compute the \emph{expected-cost-optimal}
+charging policy for a given route under this uncertainty.  The architecture
+closely follows the EOTARG framework from the MTP-2 codebase, extended with
+stochastic scenario support.
+
+\subsection*{Key Contributions}
+\begin{itemize}[noitemsep]
+  \item Exact (DP-based) per-scenario optimal charging decisions.
+  \item Monte Carlo evaluation of expected cost, feasibility rate, and tardiness.
+  \item MTP-2 style per-leg detailed charging strategy printed to console.
+  \item Full resource monitoring (wall time, CPU time, peak memory) via \texttt{psutil}.
+  \item Charging-function scaling to support arbitrary battery capacities.
+\end{itemize}
+
+\subsection*{How to Run}
+\begin{lstlisting}[language=bash,numbers=none,backgroundcolor=\color{backcolour}]
+# Step 1: preprocess instance
+python3 preprocess_instance.py <N> <n_cs> montoya/<xml_file>
+
+# Step 2: run the exact solver
+python3 exact_solver.py <N> <n_cs> montoya/<xml_file> \
+    <cons_rate> <D_hours> <Tr_hours> <rho> <num_scenarios> <epsilon>
+
+# Example (N=140 customers, 38 CS, Montoya dataset):
+python3 exact_solver.py 140 38 montoya/tc2c320s38ct4.xml \
+    0.000025 25 10 8 100 0.01
+\end{lstlisting}
+
+See \autoref{sec:args} for a detailed description of every argument.
+
+% ============================================================================
+\section{Problem Statement}
+\label{sec:problem}
+% ============================================================================
+
+\subsection{Setting}
+
+A single BEV departs from a depot (node~$0$), visits $N$ customers in a
+\emph{fixed} order $n_1, n_2, \ldots, n_N$, and returns to the depot,
+forming a route of $K = N + 1$ arcs.  The vehicle carries payload whose
+total weight decreases as customers are served.
+
+The vehicle's battery has capacity $\Bmax$~(kWh) and must remain above a
+safety threshold $\Bmin = 0.1\,\Bmax$ at all times.  When energy is
+insufficient to reach the next customer directly, the vehicle may detour to
+one of $n_{\mathrm{cs}}$ charging stations before continuing.
+
+\subsection{Stochastic Parameters}
+
+Three sources of randomness are modelled:
+\begin{description}[noitemsep]
+  \item[$\alpha_k^{(s)}$] Per-leg energy coefficient (kWh~km$^{-1}$~kg$^{-1}$)
+        for scenario $s$, drawn from a normal perturbation around a base value:
+        \[
+          \alpha_k^{(s)} = \alpha_k^{\mathrm{base}}
+                           \bigl(1 + \mathcal{N}(0,\,\gamma_k)\bigr),
+          \quad \alpha_k^{(s)} \geq 0.
+        \]
+  \item[$v_k^{(s)}$] Per-leg vehicle speed (km~min$^{-1}$) for scenario~$s$:
+        \[
+          v_k^{(s)} = v_{\mathrm{base}}
+                      \bigl(1 + \mathcal{N}(0,\,\sigma_k)\bigr),
+          \quad v_k^{(s)} \geq 0.1\,v_{\mathrm{base}}.
+        \]
+  \item[$q_c^{(s)}$] Queue wait (min) at charging station~$c$ for scenario~$s$,
+        drawn from an exponential distribution:
+        \[
+          q_c^{(s)} \sim \mathrm{Exp}\!\left(\lambda_c\right),
+          \quad \E[q_c^{(s)}] = \lambda_c.
+        \]
+\end{description}
+
+The three scalars $\gamma_k$, $\sigma_k$, and $\lambda_c$ are read from the
+preprocessed instance file (see \autoref{sec:instance-file}).
+
+\subsection{Decision Variables}
+
+At each leg $k \in \{0,\ldots,K-1\}$ the solver chooses one of two actions:
+\begin{align}
+  a_k &= \texttt{direct}:
+    && \text{travel directly from } n_k \text{ to } n_{k+1}, \label{eq:act-direct}\\
+  a_k &= (\texttt{charge},\, c,\, B_k^{\mathrm{tgt}}):
+    && \text{detour to CS~$c$, charge to SOC } B_k^{\mathrm{tgt}},
+       \text{ then travel to } n_{k+1}. \label{eq:act-charge}
+\end{align}
+
+\subsection{Objective}
+
+Minimise the expected total cost over $S$ Monte Carlo scenarios:
+\begin{equation}
+  \label{eq:objective}
+  \min_{\boldsymbol{a}}
+    \;\E^{(s)}\!\left[
+      \sum_{k=0}^{K-1} C_k^{(s)}(a_k)
+      + \rho \cdot \max\!\left(0,\; T_{\mathrm{total}}^{(s)} - D\right)
+    \right],
+\end{equation}
+where $C_k^{(s)}(a_k)$ is the monetary cost of action $a_k$ in scenario~$s$,
+$T_{\mathrm{total}}^{(s)}$ is the total route time, $D$~is the deadline
+(minutes), and $\rho$~(\$/min) is the tardiness penalty coefficient.
+
+% ============================================================================
+\section{Mathematical Model}
+\label{sec:model}
+% ============================================================================
+
+\subsection{Distance and Energy Consumption}
+\label{sec:energy}
+
+All node positions are Euclidean.  The distance between two nodes $i$~and~$j$
+with coordinates $(x_i, y_i)$ and $(x_j, y_j)$ is
+\begin{equation}
+  \label{eq:euclidean}
+  d_{ij} = \sqrt{(x_j - x_i)^2 + (y_j - y_i)^2}.
+\end{equation}
+
+The energy consumed traversing arc $(i,j)$ in scenario $s$ is
+\begin{equation}
+  \label{eq:energy}
+  \Earc{i}{j}^{(s)}
+    = \alpha_k^{(s)} \cdot (\mveh + w_k) \cdot d_{ij}
+    \quad \text{[kWh]},
+\end{equation}
+where $\mveh$~(kg) is the empty vehicle mass and $w_k$~(kg) is the
+\emph{residual payload} at leg~$k$ (i.e., total weight of undelivered goods
+still on board).  This linear load-dependent consumption model captures the
+dominant effect of vehicle weight on rolling resistance.
+
+\begin{remark}
+  The energy model in \eqref{eq:energy} uses $\alpha_k = 0.000025$
+  kWh~km$^{-1}$~kg$^{-1}$ and $\mveh = 3500$~kg as defaults.  This gives
+  approximately $0.0875$~kWh~km$^{-1}$ for an unladen vehicle, consistent with
+  light commercial BEV energy consumption figures.
+\end{remark}
+
+\subsection{Travel Time}
+\label{sec:travel-time}
+
+The travel time (minutes) on arc $(i,j)$ in scenario~$s$ is
+\begin{equation}
+  \label{eq:travel-time}
+  \tarcm{i}{j}^{(s)} = \frac{d_{ij}}{v_k^{(s)}}.
+\end{equation}
+Speed is expressed in km~min$^{-1}$, so the result is in minutes directly.
+
+\subsection{Battery State-of-Charge Dynamics}
+\label{sec:soc}
+
+Let $B_k$ denote the SOC (kWh) at the start of leg~$k$.  The vehicle begins
+fully charged: $B_0 = \Bmax$.
+
+\paragraph{Direct travel (action $a_k = \texttt{direct}$):}
+\begin{align}
+  B_{k+1} &= B_k - \Earc{n_k}{n_{k+1}}^{(s)}, \label{eq:soc-direct}\\
+  &\text{feasibility constraint: } B_{k+1} \geq \Bmin. \nonumber
+\end{align}
+
+\paragraph{Charging detour (action $a_k = (\texttt{charge},\,c,\,B_k^{\mathrm{tgt}})$):}
+\begin{align}
+  B_k^{\mathrm{arr}} &= B_k - \Earc{n_k}{c}^{(s)},
+    & &\text{(SOC arriving at CS~$c$)} \label{eq:soc-arr}\\
+  B_k^{\mathrm{dep}} &= B_k^{\mathrm{tgt}},
+    & &\text{(SOC departing CS~$c$, after charging)} \label{eq:soc-dep}\\
+  B_{k+1} &= B_k^{\mathrm{dep}} - \Earc{c}{n_{k+1}}^{(s)},
+    & &\text{(SOC at next customer)} \label{eq:soc-after-cs}\\
+  &\text{feasibility constraints:}
+    & B_k^{\mathrm{arr}} &\geq \Bmin, \quad B_{k+1} \geq \Bmin. \nonumber
+\end{align}
+
+The charging target is bounded by the battery capacity and the maximum SOC
+achievable by the charging station:
+\begin{equation}
+  \label{eq:soc-target}
+  B_k^{\mathrm{tgt}} = \min\!\left(\Bmax,\; B_c^{\max}\right),
+\end{equation}
+where $B_c^{\max}$ is the last breakpoint in the charging function of CS~$c$.
+
+\subsection{Charging Time Model}
+\label{sec:charge-time}
+
+Each charging station type (\texttt{slow}, \texttt{normal}, \texttt{fast}) has a
+\emph{piecewise-linear} cumulative charging function~$\mathcal{T}_c$ defined by
+breakpoints $\{(b_1,\tau_1), (b_2,\tau_2), \ldots, (b_M, \tau_M)\}$, where
+$b_m$~(kWh) is the battery level and $\tau_m$~(min) is the cumulative time
+needed to reach that level from empty.
+
+The time to charge from SOC $B_{\mathrm{arr}}$ to SOC $B_{\mathrm{tgt}}$ is
+\begin{equation}
+  \label{eq:charge-time}
+  T_{\mathrm{charge}}(B_{\mathrm{arr}}, B_{\mathrm{tgt}})
+    = \mathcal{T}_c(B_{\mathrm{tgt}}) - \mathcal{T}_c(B_{\mathrm{arr}}),
+\end{equation}
+where $\mathcal{T}_c(\cdot)$ is obtained by linear interpolation:
+for $b_m \leq B \leq b_{m+1}$,
+\begin{equation}
+  \label{eq:charge-interp}
+  \mathcal{T}_c(B)
+    = \tau_m + \frac{B - b_m}{b_{m+1} - b_m}\,(\tau_{m+1} - \tau_m).
+\end{equation}
+
+\begin{remark}
+  The piecewise-linear model captures the \emph{CC-CV} (constant
+  current / constant voltage) charging behaviour: fast charging at low SOC,
+  tapering at high SOC.  This is the standard approximation used in the Montoya
+  EVRP benchmark dataset.
+\end{remark}
+
+\subsection{Charging-Function Scaling}
+\label{sec:charge-scaling}
+
+The Montoya XML file encodes charging functions calibrated to the XML battery
+capacity $B_{\mathrm{xml}}$~(kWh).  When the vehicle's actual battery capacity
+$\Bmax \neq B_{\mathrm{xml}}$, all breakpoints are scaled proportionally:
+\begin{equation}
+  \label{eq:scaling}
+  \hat{b}_m = b_m \cdot \frac{\Bmax}{B_{\mathrm{xml}}}, \qquad
+  \hat{\tau}_m = \tau_m \cdot \frac{\Bmax}{B_{\mathrm{xml}}}.
+\end{equation}
+
+\subsection{Cost Model}
+\label{sec:cost}
+
+\paragraph{Charging cost.}
+For a charging session that adds $\Delta B = B_{\mathrm{tgt}} - B_{\mathrm{arr}}$~kWh
+at price $p$~(\$/kWh):
+\begin{equation}
+  \label{eq:charge-cost}
+  C_{\mathrm{charge}} = p \cdot \Delta B, \qquad p = 0.30~\text{\$/kWh}.
+\end{equation}
+
+\paragraph{Arc energy cost.}
+Energy consumed on each arc is also priced at $p$:
+\begin{equation}
+  \label{eq:arc-cost}
+  C_{\mathrm{arc}} = p \cdot \Earc{i}{j}^{(s)}.
+\end{equation}
+
+\paragraph{Tardiness penalty.}
+The total route time $T_{\mathrm{total}}^{(s)}$ is the sum of all travel times
+and charging times (including queue waits).  Exceeding the deadline $D$~(min)
+incurs a cost:
+\begin{equation}
+  \label{eq:tardiness}
+  C_{\mathrm{tard}} = \rho \cdot \max\!\left(0,\; T_{\mathrm{total}}^{(s)} - D\right).
+\end{equation}
+
+\paragraph{Total scenario cost.}
+\begin{equation}
+  \label{eq:total-cost}
+  \text{Cost}^{(s)} = \sum_{k=0}^{K-1} C_k^{(s)} + C_{\mathrm{tard}}^{(s)},
+\end{equation}
+where $C_k^{(s)} = C_{\mathrm{arc},k}^{(s)} + C_{\mathrm{charge},k}^{(s)}$
+(charging cost is zero for \texttt{direct} legs).
+
+\paragraph{Expected objective.}
+\begin{equation}
+  \label{eq:expected-obj}
+  \hat{J} = \frac{1}{S}\sum_{s=1}^{S} \text{Cost}^{(s)}.
+\end{equation}
+
+\subsection{Detour Time}
+\label{sec:detour-time}
+
+For a charging detour to CS~$c$ between customers $n_k$ and $n_{k+1}$:
+\begin{equation}
+  \label{eq:detour-time}
+  T_{\mathrm{detour},k}^{(s)}
+    = \tarcm{n_k}{c}^{(s)}
+    + T_{\mathrm{charge},k}^{(s)}
+    + q_c^{(s)}
+    + \tarcm{c}{n_{k+1}}^{(s)}.
+\end{equation}
+
+\subsection{Suffix Travel Time}
+\label{sec:suffix-time}
+
+To evaluate tardiness efficiently during the backward DP, the solver
+pre-computes suffix travel-time sums:
+\begin{equation}
+  \label{eq:suffix}
+  \Sigma_k = \sum_{j=k}^{K-1} \tarcm{n_j}{n_{j+1}}^{(s)},
+  \qquad \Sigma_K = 0.
+\end{equation}
+
+This enables $O(1)$ lookup of remaining direct-travel time during the
+$O(K \cdot n_{\mathrm{cs}})$ backward pass.
+
+% ============================================================================
+\section{Algorithm}
+\label{sec:algorithm}
+% ============================================================================
+
+The exact solver is structured as a two-phase algorithm within a Monte Carlo
+loop: (1)~a \emph{backward induction DP} that identifies the optimal action
+at each leg, and (2)~a \emph{forward simulation pass} that replays those
+actions with the actual scenario realisations to compute exact costs, SOC
+trajectory, and feasibility.
+
+\subsection{Backward Induction DP}
+\label{sec:backward}
+
+Define $V_k$ as the minimum expected future cost from leg~$k$ to the end,
+given that the vehicle arrives at node~$n_k$ with SOC estimated by the
+all-direct trajectory.  Terminal condition: $V_K = 0$.
+
+For each $k$ from $K-1$ down to $0$, compute:
+\begin{align}
+  V_k^{A} &= p \cdot \Earc{n_k}{n_{k+1}}^{(s)}
+              + \mathbb{1}[\hat{B}_k - \Earc{n_k}{n_{k+1}}^{(s)} < \Bmin]
+                \cdot M
+              + V_{k+1},
+  \label{eq:dp-direct}\\
+  V_k^{B}(c) &= p \cdot \Earc{n_k}{c}^{(s)}
+                + p \cdot \Earc{c}{n_{k+1}}^{(s)}
+                + p \cdot (B_c^{\max} - \Bmin)
+                + \rho \cdot \max\!\left(0,\; T_{\mathrm{detour},k} + \Sigma_{k+1} - D\right)
+                + V_{k+1},
+  \label{eq:dp-charge}
+\end{align}
+where $M = 10^6$ is a large infeasibility penalty and $\hat{B}_k$ is the
+expected SOC under the all-direct policy.
+
+The optimal action is
+\begin{equation}
+  \label{eq:dp-opt}
+  a_k^* = \arg\min\!\left\{
+    V_k^{A},\;
+    \min_{c \in \mathcal{C}} V_k^{B}(c)
+  \right\}.
+\end{equation}
+
+The future-cost array is updated: $V_k = \min\{V_k^A, \min_c V_k^B(c)\}$.
+
+\begin{remark}
+  The backward pass uses the \emph{estimated} all-direct SOC trajectory
+  $\hat{B}_k$ to decide when direct travel is infeasible.  The actual SOC,
+  computed in the forward pass with exact scenario realisations, may differ
+  due to stochastic noise.  The forward pass includes a \emph{greedy rescue}
+  fallback (see \autoref{sec:rescue}) to handle these discrepancies.
+\end{remark}
+
+\subsection{Forward Simulation Pass}
+\label{sec:forward}
+
+After the backward pass has fixed the action sequence $\boldsymbol{a}^*$,
+the forward pass computes the exact SOC trajectory and costs:
+
+\begin{enumerate}[label=\textbf{Step~\arabic*.}, leftmargin=*, noitemsep]
+  \item Initialise $B \gets \Bmax$, $T \gets 0$, $C \gets 0$.
+  \item For each leg $k = 0, \ldots, K-1$:
+    \begin{enumerate}[label=\alph*., noitemsep]
+      \item If $a_k^* = \texttt{direct}$ and $B - \Earc{n_k}{n_{k+1}}^{(s)} \geq \Bmin$:
+            apply \eqref{eq:soc-direct}, update $T$, $C$.
+      \item If $a_k^* = \texttt{direct}$ but $B - \Earc{n_k}{n_{k+1}}^{(s)} < \Bmin$:
+            execute \emph{greedy rescue} (see \autoref{sec:rescue}).
+      \item If $a_k^* = (\texttt{charge}, c, B^{\mathrm{tgt}})$:
+            check reachability; if unreachable, execute greedy fallback;
+            otherwise apply \eqref{eq:soc-arr}--\eqref{eq:soc-after-cs},
+            compute $T_{\mathrm{charge}}$ via \eqref{eq:charge-time},
+            add queue wait~$q_c^{(s)}$, update $T$, $C$.
+    \end{enumerate}
+  \item Compute tardiness: $\tau = \max(0, T - D)$.
+  \item Total cost: $\text{Cost}^{(s)} = C + \rho\,\tau$.
+\end{enumerate}
+
+\subsection{Greedy Rescue Heuristic}
+\label{sec:rescue}
+
+When the forward pass finds that the action recommended by the backward DP is
+infeasible (SOC too low to reach the planned CS or to go direct), it
+invokes a \emph{greedy rescue}: find the nearest charging station reachable
+with the current SOC:
+\begin{equation}
+  \label{eq:rescue}
+  c^* = \arg\min_{c \in \mathcal{C}_{\mathrm{reachable}}} d_{n_k,c},
+  \qquad
+  \mathcal{C}_{\mathrm{reachable}} = \left\{c : B - \Earc{n_k}{c}^{(s)} \geq \Bmin\right\}.
+\end{equation}
+If $\mathcal{C}_{\mathrm{reachable}} = \emptyset$, the scenario is declared
+\emph{infeasible}.
+
+\subsection{Pseudocode}
+
+\begin{algorithm}[H]
+\caption{S-FRVCP Exact Backward-Induction DP Solver}
+\label{alg:exact}
+\begin{algorithmic}[1]
+\Require Route $[n_0,\ldots,n_K]$, CS list $\mathcal{C}$, scenario params
+         $(\boldsymbol{\alpha}^{(s)}, \boldsymbol{v}^{(s)}, \boldsymbol{q}^{(s)})$,
+         $\Bmax$, $\Bmin$, $D$, $\rho$, $p$
+\Ensure  Charging plan, total cost, total time, feasibility flag
+
+\State Compute $\hat{B}_k$ (all-direct expected SOC) for $k=0,\ldots,K$
+\State Compute $\Sigma_k$ (suffix travel times) for $k=0,\ldots,K$
+\State Initialise $V_K \gets 0$
+
+\For{$k = K-1$ \textbf{down to} $0$}
+  \State $e_{\mathrm{dir}} \gets \alpha_k^{(s)} (\mveh + w_k) d_{n_k,n_{k+1}}$
+  \State $V_k^A \gets p\,e_{\mathrm{dir}} + V_{k+1}$
+  \If{$\hat{B}_k - e_{\mathrm{dir}} < \Bmin$}
+    \State $V_k^A \gets V_k^A + M$  \Comment{infeasibility penalty}
+  \EndIf
+  \State $V_k^* \gets V_k^A$; $a_k^* \gets \texttt{direct}$
+  \For{each CS $c \in \mathcal{C}$ with breakpoints $\mathcal{T}_c$}
+    \State $e_c \gets \alpha_k^{(s)}(\mveh+w_k)d_{n_k,c}$
+    \State $e_r \gets \alpha_k^{(s)}(\mveh+w_k)d_{c,n_{k+1}}$
+    \State $B^{\mathrm{tgt}} \gets \min(\Bmax, B_c^{\max})$
+    \State $\Delta B \gets B^{\mathrm{tgt}} - \Bmin$
+    \State $T_c \gets \mathcal{T}_c(B^{\mathrm{tgt}}) - \mathcal{T}_c(\Bmin) + q_c^{(s)}$
+    \State $\tau_c \gets \max(0,\; T_c + e_c/v_k + e_r/v_k + \Sigma_{k+1} - D)$
+    \State $V_k^B(c) \gets p(e_c+e_r+\Delta B) + \rho\,\tau_c + V_{k+1}$
+    \If{$V_k^B(c) < V_k^*$}
+      \State $V_k^* \gets V_k^B(c)$; $a_k^* \gets (\texttt{charge},\,c,\,B^{\mathrm{tgt}})$
+    \EndIf
+  \EndFor
+  \State $V_k \gets V_k^*$; store $a_k^*$
+\EndFor
+
+\State \textbf{--- Forward pass ---}
+\State $B \gets \Bmax$; $T \gets 0$; $C \gets 0$; $\mathrm{plan} \gets []$
+\For{$k = 0$ \textbf{to} $K-1$}
+  \If{$a_k^* = \texttt{direct}$}
+    \If{$B - e_{\mathrm{dir},k} \geq \Bmin$}
+      \State $B \gets B - e_{\mathrm{dir},k}$; $T \gets T + d_{n_k,n_{k+1}}/v_k$
+      \State $C \gets C + p\,e_{\mathrm{dir},k}$; append \texttt{direct} to plan
+    \Else
+      \State Execute greedy rescue (Eq.~\ref{eq:rescue}); update $B,T,C$; append to plan
+    \EndIf
+  \Else \Comment{$a_k^* = (\texttt{charge},\,c,\,B^{\mathrm{tgt}})$}
+    \If{$B - e_c < \Bmin$}
+      \State Execute greedy fallback; update $B,T,C$; append to plan
+    \Else
+      \State $B^{\mathrm{arr}} \gets B - e_c$; $T_{\mathrm{ch}} \gets \mathcal{T}_c(B^{\mathrm{tgt}}) - \mathcal{T}_c(B^{\mathrm{arr}})$
+      \State $B \gets B^{\mathrm{tgt}} - e_r$; $T \gets T + e_c/v_k + T_{\mathrm{ch}} + q_c + e_r/v_k$
+      \State $C \gets C + p(e_c + e_r + B^{\mathrm{tgt}} - B^{\mathrm{arr}})$; append \texttt{charge} entry
+    \EndIf
+  \EndIf
+\EndFor
+\State $\tau \gets \max(0, T - D)$; $\text{Cost} \gets C + \rho\,\tau$
+\State \Return $(\mathrm{plan},\, \text{Cost},\, T,\, \tau,\, \mathrm{feasible})$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Monte Carlo Loop}
+\label{sec:montecarlo}
+
+The DP in \autoref{alg:exact} is executed for $S$ independently sampled
+scenarios to estimate the expected objective:
+\begin{equation}
+  \label{eq:mc-estimate}
+  \hat{J}_S = \frac{1}{S}\sum_{s=1}^{S} \text{Cost}^{(s)},
+  \qquad
+  \hat{\sigma}_S^2 = \frac{1}{S-1}\sum_{s=1}^{S}
+    \bigl(\text{Cost}^{(s)} - \hat{J}_S\bigr)^2.
+\end{equation}
+Each scenario uses an independent RNG seeded by $s + 1000$ for full
+reproducibility across runs.
+
+% ============================================================================
+\section{Input Data and Structures}
+\label{sec:inputs}
+% ============================================================================
+
+\subsection{Command-Line Arguments}
+\label{sec:args}
+
+\begin{longtable}{lll>{\raggedright\arraybackslash}p{6.5cm}}
+\toprule
+\textbf{Arg\#} & \textbf{Name} & \textbf{Type} & \textbf{Description} \\
+\midrule
+\endhead
+1 & \texttt{N}             & \texttt{int}   & Number of customers in the route \\
+2 & \texttt{n\_cs}         & \texttt{int}   & Number of available charging stations \\
+3 & \texttt{xml\_path}     & \texttt{str}   & Path to Montoya XML instance file \\
+4 & \texttt{cons\_rate}    & \texttt{float} & Base energy consumption coefficient $\alpha^{\mathrm{base}}$ (kWh~km$^{-1}$~kg$^{-1}$) \\
+5 & \texttt{D}             & \texttt{float} & Route time deadline (hours; converted internally to minutes: $D_{\min} = D \times 60$) \\
+6 & \texttt{Tr}            & \texttt{float} & Tardiness reference time (hours; $T_{r,\min} = T_r \times 60$) \\
+7 & \texttt{rho}           & \texttt{float} & Tardiness penalty coefficient $\rho$ (\$/min) \\
+8 & \texttt{num\_scenarios}& \texttt{int}   & Number of Monte Carlo scenarios $S$ \\
+9 & \texttt{epsilon}       & \texttt{float} & Convergence tolerance (reserved; unused in DP) \\
+\bottomrule
+\end{longtable}
+
+\subsection{Preprocessed Instance File}
+\label{sec:instance-file}
+
+The file \texttt{instances/instance\_N\{N\}.txt} is generated by
+\texttt{preprocess\_instance.py} and has the following structure:
+
+\begin{table}[H]
+\centering
+\caption{Instance file line layout}
+\begin{tabular}{lll}
+\toprule
+\textbf{Line} & \textbf{Content} & \textbf{Variable in code} \\
+\midrule
+0 & \texttt{N n\_cs} & \texttt{file\_N}, \texttt{file\_ncs} \\
+1 & Space-separated node IDs in route order & \texttt{route\_ids} \\
+2 & Residual loads $w_k$ per leg (kg) & \texttt{residual\_loads} \\
+3 & Base energy coefficients $\alpha_k^{\mathrm{base}}$ per leg & \texttt{alpha} \\
+4 & Speed noise std devs $\sigma_k$ per leg & \texttt{sigma\_speed} \\
+5 & Energy noise coefficients $\gamma_k$ per leg & \texttt{gamma} \\
+6 & Queue $\lambda$ values: \texttt{slow normal fast} & \texttt{queue\_lambdas} \\
+7 & Base vehicle speed (km~min$^{-1}$) & \texttt{speed} \\
+8 & Battery capacity $\Bmax$ (kWh) & \texttt{B\_max} \\
+9 & Base consumption rate & \texttt{cons\_rate} \\
+10 & Empty vehicle mass $\mveh$ (kg) & \texttt{m\_veh} \\
+11 & Space-separated CS node IDs & \texttt{cs\_ids} \\
+12+ & One line per CS: \texttt{id x y charge\_fn\_key} & \texttt{cs\_list} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Montoya XML File}
+\label{sec:xml}
+
+The XML file follows the Montoya EVRP benchmark format.  The parser extracts:
+\begin{itemize}[noitemsep]
+  \item \textbf{Nodes}: \texttt{.//network/nodes/node} elements with attributes
+        \texttt{id}, \texttt{type}, and child elements \texttt{cx}, \texttt{cy}.
+        Node types: 0~=~depot, 1~=~customer, 2~=~charging station.
+  \item \textbf{Charging functions}: \texttt{.//vehicle\_profile/custom/charging\_functions/function}
+        elements, one per CS type, each with a list of \texttt{breakpoint}
+        elements (\texttt{battery\_level} in Wh, \texttt{charging\_time} in min).
+        Battery levels are converted from Wh to kWh by dividing by~1000.
+  \item \textbf{Battery capacity}: \texttt{.//vehicle\_profile/custom/battery\_capacity}
+        (Wh, converted to kWh).
+\end{itemize}
+
+\subsection{Key Data Structures}
+
+\begin{description}[noitemsep]
+  \item[\texttt{Node}] Object with fields \texttt{id} (int), \texttt{x}~(float),
+        \texttt{y}~(float), \texttt{type}~(int: 0/1/2).
+  \item[\texttt{node\_map}] \texttt{dict\{id: Node\}} for all nodes in the XML.
+  \item[\texttt{charge\_fns}] \texttt{dict\{type\_str: [(b,\,\tau), \ldots]\}},
+        piecewise-linear charging breakpoints per CS type.
+  \item[\texttt{cs\_list}] List of dicts, one per CS:
+        \texttt{\{'id', 'x', 'y', 'charge\_fn\_key'\}}.
+  \item[\texttt{instance}] Dict returned by \texttt{read\_instance()}, containing
+        all route and vehicle parameters (see \autoref{sec:instance-file}).
+  \item[\texttt{plan}] List of per-leg action dicts.  Each entry has keys:
+        \texttt{leg}, \texttt{action} (\texttt{'direct'} or \texttt{'charge'}),
+        and if charging: \texttt{cs\_id}, \texttt{arrival\_soc},
+        \texttt{energy\_added}, \texttt{target\_soc}, \texttt{charge\_time},
+        \texttt{queue\_wait}, \texttt{soc\_after}, \texttt{charge\_cost},
+        \texttt{from\_node\_id}, \texttt{to\_node\_id}, \texttt{cs\_type}.
+\end{description}
+
+% ============================================================================
+\section{Implementation Notes}
+\label{sec:implementation}
+% ============================================================================
+
+\subsection{Block 1 — CLI Argument Parsing (\texttt{parse\_args})}
+
+All nine CLI arguments are parsed and validated before any computation.
+Deadlines and tardiness reference times are provided in hours and converted
+to minutes internally ($\times 60$) to match the unit of travel times output
+by \eqref{eq:travel-time}.  Any \texttt{ValueError} in parsing causes an
+immediate \texttt{sys.exit(1)}.
+
+\subsection{Block 2 — Resource Monitoring (\texttt{ResourceMonitor})}
+
+A lightweight \texttt{psutil}-based class records:
+\begin{itemize}[noitemsep]
+  \item \textbf{Wall-clock time}: \texttt{time.time()} difference.
+  \item \textbf{CPU time}: sum of user and system CPU time from
+        \texttt{psutil.Process.cpu\_times()}.
+  \item \textbf{Peak RSS memory}: maximum resident set size in MB, updated
+        every 10 scenarios via \texttt{sample\_memory()}.
+\end{itemize}
+
+\subsection{Block 3 — Instance File Reader (\texttt{read\_instance})}
+
+Parses the fixed-format text file line-by-line.  The function is forgiving
+of trailing whitespace and blank lines (filtered by a list comprehension).
+Raises \texttt{FileNotFoundError} if the instance file is missing, with a
+reminder to run \texttt{preprocess\_instance.py} first.
+
+\subsection{Block 4 — Montoya XML Parser (\texttt{parse\_xml})}
+
+Uses Python's standard \texttt{xml.etree.ElementTree}.  Battery levels in the
+XML are in Wh; the parser converts them to kWh immediately.  The battery
+capacity is also extracted and returned so the charging functions can be
+scaled if needed (see \autoref{sec:charge-scaling}).
+
+\subsection{Block 5 — Distance and Energy Helpers}
+
+Three pure functions:
+\begin{itemize}[noitemsep]
+  \item \texttt{euclidean(n1, n2)}: implements \eqref{eq:euclidean}.
+  \item \texttt{energy\_cost($\alpha$, $\mveh$, $w$, $d$)}: implements \eqref{eq:energy}.
+  \item \texttt{travel\_time($d$, $v$)}: implements \eqref{eq:travel-time};
+        guards against zero speed.
+\end{itemize}
+
+\subsection{Block 6 — Charging Function Interpolation}
+
+\texttt{time\_to\_charge(bps, soc\_current, soc\_target)}: implements
+\eqref{eq:charge-time}--\eqref{eq:charge-interp}.  Clamps to the first/last
+breakpoint for out-of-range queries and guards against negative results.
+
+\texttt{max\_soc\_from\_charge\_fn(bps)}: returns the last breakpoint's
+battery level ($B_c^{\max}$), representing the maximum achievable SOC.
+
+\subsection{Block 7 — Core DP (\texttt{run\_dp})}
+\label{sec:run-dp}
+
+The main DP function, organised in three sub-phases:
+
+\subsubsection*{Pre-computation}
+\begin{itemize}[noitemsep]
+  \item Route node objects assembled from \texttt{node\_map} (dummy at origin
+        if a node ID is absent from the XML).
+  \item Direct arc distances $d_k$ computed for all $K$ arcs.
+  \item CS node objects resolved similarly.
+  \item Expected all-direct SOC trajectory $\hat{B}_k$, used in the backward
+        pass to detect when direct travel would exhaust the battery.
+  \item Suffix travel-time array $\Sigma_k$ computed in $O(K)$.
+\end{itemize}
+
+\subsubsection*{Backward pass}
+Runs from $k = K-1$ down to $0$.  For each leg:
+\begin{enumerate}[noitemsep]
+  \item Cost of Option~A (direct) computed via \eqref{eq:dp-direct}.
+  \item Cost of Option~B for each CS computed via \eqref{eq:dp-charge}.
+  \item Best action stored in \texttt{actions[k]};
+        future cost stored in \texttt{future\_costs[k]}.
+\end{enumerate}
+The inner loop over $n_{\mathrm{cs}}$ charging stations checks reachability via
+the charging function breakpoints; stations with empty breakpoints are skipped.
+
+\subsubsection*{Forward pass}
+Replays \texttt{actions[k]} leg-by-leg, computing exact SOC, cost, and time.
+Two rescue paths exist:
+\begin{itemize}[noitemsep]
+  \item \texttt{direct} action infeasible due to stochastic noise
+        $\Rightarrow$ greedy rescue (nearest reachable CS).
+  \item \texttt{charge} action with planned CS unreachable
+        $\Rightarrow$ greedy fallback (nearest alternative CS).
+\end{itemize}
+Both rescues append a \texttt{'charge'} entry to the plan with all MTP-2
+detail fields filled in.
+
+\subsection{Block 8 — Scenario Sampler (\texttt{sample\_scenario})}
+
+For scenario $s$, uses \texttt{numpy.random.default\_rng(seed=s+1000)}.
+Draws:
+\begin{itemize}[noitemsep]
+  \item Speed per leg: $v_k = v_{\mathrm{base}}(1 + \mathcal{N}(0, \sigma_k))$,
+        clamped to $\geq 0.1\,v_{\mathrm{base}}$.
+  \item Alpha per leg: $\alpha_k = \alpha_k^{\mathrm{base}}(1 + \mathcal{N}(0, \gamma_k))$,
+        clamped to $\geq 0$.
+  \item Queue wait per CS: $q_c \sim \mathrm{Exp}(\lambda_c)$.
+\end{itemize}
+
+\subsection{Block 9 — Stochastic Evaluation Loop (\texttt{stochastic\_evaluation})}
+
+Iterates over $S$ scenarios.  For each:
+\begin{enumerate}[noitemsep]
+  \item Call \texttt{sample\_scenario} to draw stochastic parameters.
+  \item Call \texttt{run\_dp} to solve.
+  \item Append per-scenario statistics to \texttt{results}.
+  \item Every $\lfloor S/10 \rfloor$ scenarios: sample memory, print progress.
+\end{enumerate}
+Scenario~0 result is saved separately as \texttt{scenario0\_data} for the
+MTP-2 style detailed output.
+
+\subsection{Block 10 — MTP-2 Style Detailed Output (\texttt{print\_mtp2\_detail})}
+
+Prints to \texttt{stdout} for scenario~0 in the format established by
+\texttt{EOTARG.py} (MTP-2):
+\begin{enumerate}[noitemsep]
+  \item \textbf{Optimisation Results}: total cost, route time (hours),
+        time utilisation (\% of deadline).
+  \item \textbf{Computational Performance}: wall time, CPU time, peak memory,
+        CPU load.
+  \item \textbf{Charging Strategy Analysis}: for each charging stop:
+        leg number, node pair, CS ID, charger type, arrival SOC, energy
+        purchased, target SOC, charging time, station cost.
+  \item \textbf{Charging Summary}: total energy, total charging time,
+        total charging cost, average charging rate.
+  \item If infeasible: diagnosis and recommended parameter adjustments.
+\end{enumerate}
+
+\subsection{Block 11 — Aggregation and File Output (\texttt{aggregate\_and\_write})}
+
+Computes summary statistics over all scenarios:
+\begin{itemize}[noitemsep]
+  \item $\hat{J}$, $\hat{\sigma}$, min cost, max cost (from cost vector).
+  \item Mean travel time, mean tardiness, feasibility rate~(\%).
+  \item Mean number of charging stops per route.
+\end{itemize}
+Writes a CSV-style result file to
+\texttt{result/stochastic\_exact\_N\{N\}\_S\{S\}.txt} and prints a
+final summary banner.
+
+% ============================================================================
+\section{Output Description}
+\label{sec:output}
+% ============================================================================
+
+\subsection{Console Output}
+
+The solver produces three successive output sections:
+
+\subsubsection*{Progress Log}
+During the Monte Carlo loop, progress lines are printed every 10\% of
+scenarios, e.g.:
+\begin{lstlisting}[language={},numbers=none]
+  [ 10.0%] scenario   10/100  cost=0.2341  time=1234.56min  feasible=True
+\end{lstlisting}
+
+\subsubsection*{MTP-2 Style Detail (Scenario 0)}
+A detailed charging strategy analysis for scenario~0:
+\begin{lstlisting}[language={},numbers=none]
+==============================================================
+  S-FRVCP Exact DP — Scenario 0 Detailed Analysis
+==============================================================
+
+--- OPTIMAL SOLUTION FOUND ---
+
+OPTIMIZATION RESULTS:
+   Minimum Total Cost: $12.45
+   Total Route Time: 18.32 hours
+   Time Utilization: 73.3% of deadline
+
+COMPUTATIONAL PERFORMANCE:
+   Wall-Clock Time: 2.341 seconds
+   CPU Time: 2.187 seconds
+   Peak Memory Usage: 45.23 MB
+   CPU Load: 87.3%
+
+CHARGING STRATEGY ANALYSIS:
+
+   Leg 3 (Node 45 -> Node 102):
+      Detour to Station 280 (Fast Charger)
+      Arrival SOC: 4.23 kWh
+      Energy Purchased: 8.77 kWh
+      Target SOC: 13.00 kWh
+      Charging Time: 42.3 minutes
+      Station Cost: $2.63
+
+   CHARGING SUMMARY:
+      Total Energy Purchased: 8.77 kWh
+      Total Charging Time: 42.3 minutes
+      Total Charging Cost: $2.63
+      Average Charging Rate: 0.2071 kWh/min
+==============================================================
+\end{lstlisting}
+
+\subsubsection*{Aggregate Summary Banner}
+\begin{lstlisting}[language={},numbers=none]
+============================================================
+  S-FRVCP — Exact DP Results Summary
+============================================================
+  Expected Objective      : 0.2341
+  Mean Cost ($/route)     : 0.1987  ±0.0234
+  Min / Max Cost          : 0.1234 / 0.3456
+  Mean Travel Time (min)  : 1234.56
+  Mean Tardiness (min)    : 12.3400
+  Feasibility Rate        : 98.0%
+  Mean Charges / Route    : 1.50
+------------------------------------------------------------
+  Wall Time               : 2.341 s
+  CPU Time                : 2.187 s
+  Peak Memory             : 45.23 MB
+  Result File             : result/stochastic_exact_N140_S100.txt
+============================================================
+\end{lstlisting}
+
+\subsection{Result File}
+
+Written to \texttt{result/stochastic\_exact\_N\{N\}\_S\{S\}.txt}.
+Format: a header block of comment lines followed by two sections:
+\begin{enumerate}[noitemsep]
+  \item A \texttt{metric,value} table with 12 aggregate statistics.
+  \item A \texttt{scenario,cost,time,tardiness,feasible,n\_charges} table
+        with one row per scenario.
+\end{enumerate}
+
+% ============================================================================
+\section{Diagrams}
+\label{sec:diagrams}
+% ============================================================================
+
+\subsection{Route and Charging Detour}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=2.2cm,
+    every node/.style={font=\small},
+    depot/.style={draw,fill=blue!25,circle,minimum size=0.9cm},
+    cust/.style={draw,fill=orange!30,circle,minimum size=0.8cm},
+    csnode/.style={draw,fill=green!35,rectangle,rounded corners,minimum size=0.8cm},
+    direct/.style={-{Stealth},thick,black},
+    detour/.style={-{Stealth},thick,red,dashed},
+]
+  % Nodes
+  \node[depot] (depot) {Depot};
+  \node[cust]  (c1) [right=of depot]            {$n_1$};
+  \node[cust]  (c2) [right=of c1]               {$n_2$};
+  \node[cust]  (c3) [right=of c2]               {$n_3$};
+  \node[depot] (d2) [right=of c3]               {Depot};
+  \node[csnode](cs) [below=1.4cm of c2]         {CS~$c$};
+
+  % Direct arcs
+  \draw[direct] (depot) -- (c1) node[midway,above] {$d_{0,1}$};
+  \draw[direct] (c1)    -- (c2) node[midway,above] {$d_{1,2}$};
+  \draw[direct] (c3)    -- (d2) node[midway,above] {$d_{3,D}$};
+
+  % Detour arcs
+  \draw[detour] (c2)    -- (cs) node[midway,left]  {$d_{2,c}$};
+  \draw[detour] (cs)    -- (c3) node[midway,right] {$d_{c,3}$};
+
+  % Annotations
+  \node[red,font=\scriptsize,below=0.08cm of cs]
+    {$T_{\mathrm{charge}} + q_c$};
+\end{tikzpicture}
+\caption{Charging detour on leg $k=2$ (node $n_2 \to n_3$).
+         The dashed red path shows the detour to CS~$c$; the vehicle
+         charges there before continuing to $n_3$.}
+\label{fig:detour}
+\end{figure}
+
+\subsection{Piecewise-Linear Charging Function}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  \begin{scope}
+    \draw[->] (0,0) -- (6.5,0) node[right] {Battery Level (kWh)};
+    \draw[->] (0,0) -- (0,4.5) node[above] {Charging Time (min)};
+
+    % Breakpoints: (0,0),(4,1.5),(8,3.5),(12,5),(16,6) scaled to plot
+    \coordinate (bp0) at (0,0);
+    \coordinate (bp1) at (1.5,0.6);
+    \coordinate (bp2) at (3,1.4);
+    \coordinate (bp3) at (4.5,2.5);
+    \coordinate (bp4) at (6,4);
+
+    \draw[thick,blue] (bp0) -- (bp1) -- (bp2) -- (bp3) -- (bp4);
+    \foreach \p in {bp0,bp1,bp2,bp3,bp4}
+      \fill[blue] (\p) circle (2.5pt);
+
+    % Illustrate charge from Barr to Btgt
+    \coordinate (Barr) at (1.5,0);
+    \coordinate (Btgt) at (4.5,0);
+    \coordinate (yBarr) at (1.5,0.6);
+    \coordinate (yBtgt) at (4.5,2.5);
+
+    \draw[red,dashed] (Barr) -- (yBarr);
+    \draw[red,dashed] (Btgt) -- (yBtgt);
+    \draw[<->,red,thick] (0.05,0.6) -- (0.05,2.5)
+      node[midway,left,font=\scriptsize] {$T_{\mathrm{charge}}$};
+
+    \node[below,font=\scriptsize] at (Barr) {$B^{\mathrm{arr}}$};
+    \node[below,font=\scriptsize] at (Btgt) {$B^{\mathrm{tgt}}$};
+    \node[font=\scriptsize,blue,above right] at (bp4) {fast};
+  \end{scope}
+\end{tikzpicture}
+\caption{Example piecewise-linear charging function $\mathcal{T}_c(\cdot)$ for a
+         \texttt{fast} charger.  Charging from $B^{\mathrm{arr}}$ to $B^{\mathrm{tgt}}$
+         takes $\mathcal{T}_c(B^{\mathrm{tgt}}) - \mathcal{T}_c(B^{\mathrm{arr}})$
+         minutes (red arrows).}
+\label{fig:charge-fn}
+\end{figure}
+
+\subsection{DP State-Space Overview}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    >=Stealth,
+    stage/.style={draw,fill=gray!15,rounded corners,minimum width=1.4cm,
+                  minimum height=0.8cm,font=\small},
+    arrow/.style={thick,->},
+]
+  \foreach \i/\lbl in {0/$n_0$,1/$n_1$,2/$n_2$,3/$n_3$,4/$n_K$} {
+    \node[stage] (s\i) at (\i*2.4,0) {\lbl};
+  }
+  \node[font=\small] at (2*2.4,-0.05) {$\cdots$};
+
+  % Forward pass arrows
+  \foreach \i/\j in {0/1,1/2,3/4} {
+    \draw[arrow,black] (s\i.east) -- (s\j.west)
+      node[midway,above,font=\scriptsize] {$a_k^*$};
+  }
+
+  % DP backward arrows
+  \foreach \i/\j in {4/3,3/2,1/0} {
+    \draw[arrow,blue,bend right=30] (s\i.south) to
+      node[midway,below,font=\scriptsize,blue] {$V_k$} (s\j.south);
+  }
+
+  % Legend
+  \draw[arrow,black] (0.5,-1.2) -- ++(1,0)
+    node[right,font=\scriptsize] {Forward pass (action replay)};
+  \draw[arrow,blue]  (0.5,-1.6) -- ++(1,0)
+    node[right,font=\scriptsize] {Backward pass (cost propagation)};
+\end{tikzpicture}
+\caption{DP state-space: the backward pass propagates future costs $V_k$ from
+         the terminal node to the depot; the forward pass replays the optimal
+         actions $a_k^*$ to compute exact trajectories.}
+\label{fig:dp-stages}
+\end{figure}
+
+\subsection{Solver Architecture Overview}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw,rounded corners,fill=blue!10,
+                minimum width=3.8cm,minimum height=0.7cm,font=\small},
+    io/.style={draw,rounded corners,fill=yellow!25,
+               minimum width=3.8cm,minimum height=0.7cm,font=\small},
+    arr/.style={thick,-{Stealth}},
+    scale=0.95,
+]
+  \node[io]  (cli)   at (0, 6)   {\texttt{parse\_args()}};
+  \node[box] (inst)  at (0, 5)   {\texttt{read\_instance()}};
+  \node[box] (xml)   at (0, 4)   {\texttt{parse\_xml()}};
+  \node[box] (scale) at (0, 3)   {Scale charge fns};
+  \node[box] (mc)    at (0, 2)   {\texttt{stochastic\_evaluation()}};
+  \node[box] (samp)  at (-3, 1)  {\texttt{sample\_scenario()}};
+  \node[box] (dp)    at (3, 1)   {\texttt{run\_dp()}};
+  \node[box] (mtp2)  at (0, 0)   {\texttt{print\_mtp2\_detail()}};
+  \node[box] (agg)   at (0,-1)   {\texttt{aggregate\_and\_write()}};
+  \node[io]  (out)   at (0,-2)   {\texttt{result/\ldots.txt}};
+
+  \draw[arr] (cli)  -- (inst);
+  \draw[arr] (inst) -- (xml);
+  \draw[arr] (xml)  -- (scale);
+  \draw[arr] (scale)-- (mc);
+  \draw[arr] (mc)   -- (samp);
+  \draw[arr] (mc)   -- (dp);
+  \draw[arr] (samp) -- (dp);
+  \draw[arr] (dp)   -- (mtp2);
+  \draw[arr] (mc)   -- (mtp2);
+  \draw[arr] (mc)   -- (agg);
+  \draw[arr] (agg)  -- (out);
+\end{tikzpicture}
+\caption{High-level solver architecture showing the call graph from
+         argument parsing to result file output.}
+\label{fig:architecture}
+\end{figure}
+
+% ============================================================================
+\section{Heuristic Design Justification}
+\label{sec:heuristic}
+% ============================================================================
+
+\subsection{Backward DP as Exact Method}
+
+The backward-induction DP is \emph{exact} in the sense that, for a fixed
+scenario realisation, it finds the globally optimal charging policy subject
+to the cost model in \autoref{sec:cost}.  The key insight is that the
+problem exhibits \emph{optimal substructure}: the cost of the optimal policy
+from leg~$k$ onwards depends only on $k$ and the SOC at~$n_k$, not on the
+history of earlier decisions.  This allows the Bellman recursion in
+\eqref{eq:dp-direct}--\eqref{eq:dp-opt}.
+
+\subsection{Greedy Rescue as Tractable Fallback}
+
+The rescue heuristic in \eqref{eq:rescue} is necessary because the backward
+DP uses \emph{estimated} (all-direct) SOC values, while the forward pass uses
+\emph{actual} stochastic SOC values.  Nearest-CS rescue is $O(n_{\mathrm{cs}})$
+and does not rerun the backward pass; it ensures the forward pass remains
+feasible in most scenarios while keeping overall complexity at
+$O(S \cdot K \cdot n_{\mathrm{cs}})$.
+
+\subsection{Complexity}
+
+\begin{itemize}[noitemsep]
+  \item Backward pass: $O(K \cdot n_{\mathrm{cs}})$ per scenario.
+  \item Forward pass: $O(K \cdot n_{\mathrm{cs}})$ in the worst case (greedy rescue).
+  \item Suffix array: $O(K)$ (amortised over all legs).
+  \item Monte Carlo loop: $O(S)$ independent repetitions.
+  \item \textbf{Total}: $O(S \cdot K \cdot n_{\mathrm{cs}})$.
+\end{itemize}
+For the default parameters ($S=100$, $K=141$, $n_{\mathrm{cs}}=38$),
+this is approximately $5.4 \times 10^5$ elementary operations, completing
+in a few seconds on a modern CPU.
+
+% ============================================================================
+\section{References}
+\label{sec:references}
+% ============================================================================
+
+\begin{enumerate}[label={[\arabic*]},leftmargin=*]
+  \item A.~Montoya, C.~Guéret, J.~E.~Mendoza, and J.~G.~Villegas,
+        ``The electric vehicle routing problem with nonlinear charging function,''
+        \textit{Transportation Research Part B}, vol.~103, pp.~87--110, 2017.
+        Dataset: \url{https://www.sintef.no/projectweb/top/vrptw/evrp-instances/}
+
+  \item SD-FRVCP Repository:
+        \url{https://github.com/ArshDrago/SD-FRVCP}
+
+  \item MTP-2 Reference Implementation (\texttt{EOTARG.py}):
+        \url{https://github.com/ArshDrago/MTP-2}
+
+  \item R.~Bellman, \textit{Dynamic Programming}, Princeton University Press,
+        1957.
+
+  \item N.~Metropolis and S.~Ulam, ``The Monte Carlo method,''
+        \textit{Journal of the American Statistical Association},
+        vol.~44, no.~247, pp.~335--341, 1949.
+
+  \item \texttt{psutil} — cross-platform library for process and system
+        monitoring in Python: \url{https://github.com/giampaolo/psutil}
+\end{enumerate}
+
+% ============================================================================
+\appendix
+\section{Variable Reference Table}
+\label{sec:vars}
+% ============================================================================
+
+\begin{longtable}{llll}
+\toprule
+\textbf{Code variable} & \textbf{Math symbol} & \textbf{Unit} & \textbf{Description} \\
+\midrule
+\endhead
+\texttt{N}             & $N$             & ---      & Number of customers \\
+\texttt{n\_cs}         & $n_{\mathrm{cs}}$& ---     & Number of charging stations \\
+\texttt{B\_max}        & $\Bmax$         & kWh      & Battery capacity \\
+\texttt{B\_min}        & $\Bmin$         & kWh      & Minimum allowable SOC ($0.1\,\Bmax$) \\
+\texttt{soc}           & $B_k$           & kWh      & State-of-charge at leg $k$ \\
+\texttt{m\_veh}        & $\mveh$         & kg       & Empty vehicle mass \\
+\texttt{w\_k}          & $w_k$           & kg       & Residual payload at leg $k$ \\
+\texttt{alpha\_s[k]}   & $\alpha_k^{(s)}$& kWh/km/kg& Per-leg energy coefficient \\
+\texttt{gamma[k]}      & $\gamma_k$      & ---      & Energy noise std dev coefficient \\
+\texttt{speed\_s[k]}   & $v_k^{(s)}$     & km/min   & Per-leg speed \\
+\texttt{sigma\_speed[k]}& $\sigma_k$     & ---      & Speed noise std dev coefficient \\
+\texttt{queue\_wait\_s[c]}& $q_c^{(s)}$ & min      & Queue wait at CS $c$ \\
+\texttt{queue\_lambdas}& $\lambda_c$     & min      & Mean queue wait per CS type \\
+\texttt{D}             & $D$             & min      & Route deadline \\
+\texttt{Tr}            & $T_r$           & min      & Tardiness reference time \\
+\texttt{rho}           & $\rho$          & \$/min   & Tardiness penalty coefficient \\
+\texttt{PRICE\_PER\_KWH}& $p$           & \$/kWh   & Electricity price \\
+\texttt{d\_route[k]}   & $d_{n_k,n_{k+1}}$& km     & Direct arc distance at leg $k$ \\
+\texttt{e\_direct}     & $\Earc{n_k}{n_{k+1}}^{(s)}$& kWh & Direct arc energy \\
+\texttt{t\_direct}     & $\tarcm{n_k}{n_{k+1}}^{(s)}$& min & Direct arc travel time \\
+\texttt{soc\_at\_cs}   & $B_k^{\mathrm{arr}}$& kWh & SOC arriving at CS \\
+\texttt{soc\_tgt}      & $B_k^{\mathrm{tgt}}$& kWh & Target SOC after charging \\
+\texttt{energy\_added} & $\Delta B$      & kWh      & Energy purchased at CS \\
+\texttt{charge\_cost}  & $C_{\mathrm{charge}}$& \$ & Cost of electricity purchased \\
+\texttt{t\_charge}     & $T_{\mathrm{charge}}$& min & Charging time \\
+\texttt{t\_detour}     & $T_{\mathrm{detour}}$& min & Total detour time (incl.\ queue) \\
+\texttt{tardiness}     & $\tau$          & min      & Excess time over deadline \\
+\texttt{total\_cost}   & $\text{Cost}^{(s)}$& \$   & Total scenario cost \\
+\texttt{total\_time}   & $T_{\mathrm{total}}^{(s)}$& min & Total route time \\
+\texttt{future\_costs[k]}& $V_k$        & \$       & DP future cost from leg $k$ \\
+\texttt{suffix\_t[k]}  & $\Sigma_k$     & min      & Suffix direct travel time \\
+\texttt{expected\_soc[k]}& $\hat{B}_k$ & kWh      & All-direct expected SOC at leg $k$ \\
+\texttt{INFEASIBILITY\_PENALTY}& $M$   & \$       & Large penalty for infeasible direct ($10^6$) \\
+\texttt{num\_scenarios}& $S$            & ---      & Number of Monte Carlo scenarios \\
+\texttt{mean\_cost}    & $\hat{J}_S$    & \$       & Sample mean cost \\
+\texttt{std\_cost}     & $\hat{\sigma}_S$& \$      & Sample std dev of cost \\
+\texttt{feas\_rate}    & ---            & \%       & Fraction of feasible scenarios \\
+\bottomrule
+\end{longtable}
+
+\end{document}
