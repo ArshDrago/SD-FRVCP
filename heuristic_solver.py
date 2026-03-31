@@ -362,6 +362,11 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
     feasible   = True
     plan       = []                         # record of decisions
 
+    # pre-compute per-CS charging configuration (static, independent of leg state)
+    cs_fn_keys  = [cs.get('charge_fn_key', 'fast') for cs in cs_list]
+    cs_bps      = [charge_fns.get(fk, []) for fk in cs_fn_keys]
+    cs_max_soc  = [min(B_max, bps[-1][0]) if bps else B_max for bps in cs_bps]
+
     for k in range(n_legs):
         from_node = route_nodes[k]
         to_node   = route_nodes[k + 1]
@@ -389,12 +394,20 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
                 d_to_cs  = euclidean_nodes(from_node, cs_node)   # distance to CS
                 e_to_cs  = energy_needed(a_k, m_veh, w_k, d_to_cs)     # energy to reach CS
 
+                # (a) must have enough SOC to reach the CS
                 if soc - e_to_cs < B_min:
                     continue                                      # CS unreachable
 
+                # (b) must have enough SOC after charging to reach the next node
+                soc_tgt_c  = cs_max_soc[c_idx]           # precomputed max SOC for this CS
+                d_cs_nxt   = euclidean_nodes(cs_node, to_node)
+                e_cs_nxt   = energy_needed(a_k, m_veh, w_k, d_cs_nxt)
+                if soc_tgt_c - e_cs_nxt < B_min:
+                    continue                                      # can't reach next node after charging
+
                 if d_to_cs < best_cs_dist:
                     best_cs_dist = d_to_cs
-                    best_cs_idx  = c_idx                         # nearest reachable CS
+                    best_cs_idx  = c_idx                         # nearest viable CS
 
             if best_cs_idx is None:
                 # no reachable CS found — route is infeasible for this scenario
@@ -410,8 +423,9 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
             # ── detour to best CS ─────────────────────────────────────────
             cs         = cs_list[best_cs_idx]
             cs_node    = cs_node_objs[best_cs_idx]
-            fn_key     = cs.get('charge_fn_key', 'fast')
-            bps        = charge_fns.get(fn_key, [])
+            fn_key     = cs_fn_keys[best_cs_idx]              # precomputed charge fn key
+            bps        = cs_bps[best_cs_idx]                  # precomputed breakpoints
+            soc_target = cs_max_soc[best_cs_idx]              # precomputed max achievable SOC
 
             d_to_cs    = euclidean_nodes(from_node, cs_node)
             d_cs_next  = euclidean_nodes(cs_node, to_node)
@@ -424,11 +438,13 @@ def greedy_forward(scenario_params, instance, node_map, charge_fns,
             soc_at_cs  = max(soc_at_cs, 0.0)
 
             # charge to full capacity to maximise range for subsequent legs
-            max_cs_soc = bps[-1][0] if bps else B_max
-            soc_target = min(B_max, max_cs_soc)
-
             t_charge     = time_to_charge_interp(bps, soc_at_cs, soc_target)
-            energy_added = max(0.0, soc_target - soc_at_cs)       # kWh purchased
+            raw_energy   = soc_target - soc_at_cs
+            if raw_energy < 0:
+                print(f"[WARNING] Leg {k}: negative charging at CS "
+                      f"{cs['id']} ({raw_energy:.4f} kWh) — clamped to 0. "
+                      "Check battery levels or discretization.")
+            energy_added = max(0.0, raw_energy)                # kWh purchased
             charge_cost  = PRICE_PER_KWH * energy_added
 
             # queue wait at this CS
@@ -538,8 +554,11 @@ def stochastic_evaluation(instance, node_map, charge_fns,
     results        = []
     scenario0_data = None                           # detailed plan for MTP-2 output
 
+    n_legs = len(instance['route_ids']) - 1
     print(f"\n  Running {num_scenarios} Monte Carlo scenarios (greedy heuristic) ...")
     print(f"  B_min = {B_min:.4f} kWh  epsilon (safety margin frac) = {epsilon}")
+    print(f"  Route legs: {n_legs}  |  Charging stations: {len(cs_list)}")
+    print(f"  Extracting solution...")
 
     for s in range(num_scenarios):
         params_s = sample_scenario(s, instance, base_speed, cs_type_map)
@@ -609,12 +628,16 @@ def print_mtp2_detail(scenario_data, route_ids, B_max, D,
     else:
         print("\n--- SOLUTION NOT FOUND ---\n")
 
+    # ── ROUTE PRINTOUT ────────────────────────────────────────────────────
+    route_str = " -> ".join(str(nid) for nid in route_ids)
+    print(f"ROUTE: {route_str}\n")
+
     # ── OPTIMIZATION RESULTS ──────────────────────────────────────────────
     total_time_h = total_time / 60.0
     time_util    = (total_time / D * 100.0) if D > 0 else 0.0
     print("OPTIMIZATION RESULTS:")
     print(f"   Minimum Total Cost: ${total_cost:.2f}")
-    print(f"   Total Route Time: {total_time_h:.2f} hours")
+    print(f"   Total Route Time: {total_time_h:.2f} hours ({total_time:.1f} min)")
     print(f"   Time Utilization: {time_util:.1f}% of deadline")
 
     # ── COMPUTATIONAL PERFORMANCE ─────────────────────────────────────────
@@ -644,27 +667,34 @@ def print_mtp2_detail(scenario_data, route_ids, B_max, D,
             energy   = entry.get('energy_added', 0.0)
             tgt_soc  = entry.get('target_soc', arr_soc + energy)
             ch_time  = entry.get('charge_time', 0.0)
+            qw       = entry.get('queue_wait', 0.0)
             cost     = entry.get('charge_cost', energy * PRICE_PER_KWH)
+            arr_pct  = (arr_soc / B_max * 100.0) if B_max > 0 else 0.0
+            tgt_pct  = (tgt_soc / B_max * 100.0) if B_max > 0 else 0.0
 
             print(f"\n   Leg {leg + 1} (Node {from_id} -> Node {to_id}):")
             print(f"      Detour to Station {cs_id} ({cs_label})")
-            print(f"      Arrival SOC: {arr_soc:.2f} kWh")
+            print(f"      Arrival SOC: {arr_soc:.2f} kWh ({arr_pct:.1f}% of {B_max:.2f} kWh)")
             print(f"      Energy Purchased: {energy:.2f} kWh")
-            print(f"      Target SOC: {tgt_soc:.2f} kWh")
+            print(f"      Target SOC: {tgt_soc:.2f} kWh ({tgt_pct:.1f}%)")
             print(f"      Charging Time: {ch_time:.1f} minutes")
+            print(f"      Queue Wait Time: {qw:.1f} minutes")
             print(f"      Station Cost: ${cost:.2f}")
 
-        # ── CHARGING SUMMARY ──────────────────────────────────────────────
+        # ── TOTALS ────────────────────────────────────────────────────────
         total_energy  = sum(p.get('energy_added', 0.0) for p in charges)
         total_ch_time = sum(p.get('charge_time',  0.0) for p in charges)
+        total_qw_time = sum(p.get('queue_wait',   0.0) for p in charges)
         total_ch_cost = sum(p.get('charge_cost',
                                   p.get('energy_added', 0.0) * PRICE_PER_KWH)
                             for p in charges)
         avg_rate = total_energy / total_ch_time if total_ch_time > 0 else 0.0
 
-        print(f"\n   CHARGING SUMMARY:")
+        print(f"\n   TOTALS:")
+        print(f"      Number of Charging Stops: {len(charges)}")
         print(f"      Total Energy Purchased: {total_energy:.2f} kWh")
         print(f"      Total Charging Time: {total_ch_time:.1f} minutes")
+        print(f"      Total Queue Wait Time: {total_qw_time:.1f} minutes")
         print(f"      Total Charging Cost: ${total_ch_cost:.2f}")
         print(f"      Average Charging Rate: {avg_rate:.4f} kWh/min")
 

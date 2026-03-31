@@ -582,7 +582,12 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
                     soc_tgt     = min(B_max, max_cs_soc)
                     t_charge    = time_to_charge(bps, soc_at_cs, soc_tgt) if bps else 0.0
                     qw          = queue_wait_s[ci] if ci < len(queue_wait_s) else 0.0
-                    energy_added = max(0.0, soc_tgt - soc_at_cs)
+                    raw_energy   = soc_tgt - soc_at_cs
+                    if raw_energy < 0:
+                        print(f"[WARNING] Leg {k}: negative charging at rescue CS "
+                              f"{cs['id']} ({raw_energy:.4f} kWh) — clamped to 0. "
+                              "Check battery levels or discretization.")
+                    energy_added = max(0.0, raw_energy)
                     charge_cost  = PRICE_PER_KWH * energy_added
 
                     soc = max(0.0, soc_tgt - e_cs_next)
@@ -661,7 +666,12 @@ def run_dp(scenario_params, instance, node_map, charge_fns,
             # compute actual charge time from current SOC to target
             t_charge  = time_to_charge(bps, soc_at_cs, soc_tgt) if bps else 0.0
             qw        = queue_wait_s[c_idx] if c_idx < len(queue_wait_s) else 0.0
-            energy_added = max(0.0, soc_tgt - soc_at_cs)        # kWh purchased
+            raw_energy = soc_tgt - soc_at_cs
+            if raw_energy < 0:
+                print(f"[WARNING] Leg {k}: negative charging at CS "
+                      f"{cs['id']} ({raw_energy:.4f} kWh) — clamped to 0. "
+                      "Check battery levels or discretization.")
+            energy_added = max(0.0, raw_energy)        # kWh purchased
             charge_cost  = PRICE_PER_KWH * energy_added
 
             soc = max(0.0, soc_tgt - e_cs_next)        # SOC after leaving CS and reaching next node
@@ -793,8 +803,11 @@ def stochastic_evaluation(instance, node_map, charge_fns,
     results       = []
     scenario0_data = None                           # detailed plan for MTP-2 output
 
+    n_legs = len(instance['route_ids']) - 1
     print(f"\n  Running {num_scenarios} Monte Carlo scenarios ...")
     print(f"  B_min = {B_min:.4f} kWh  (10% of B_max={B_max:.4f})")
+    print(f"  Route legs: {n_legs}  |  Charging stations: {len(cs_list)}")
+    print(f"  Extracting solution...")
 
     for s in range(num_scenarios):
         # ── sample scenario ───────────────────────────────────────────────
@@ -865,12 +878,16 @@ def print_mtp2_detail(scenario_data, route_ids, B_max, D,
     else:
         print("\n--- SOLUTION NOT FOUND ---\n")
 
+    # ── ROUTE PRINTOUT ────────────────────────────────────────────────────
+    route_str = " -> ".join(str(nid) for nid in route_ids)
+    print(f"ROUTE: {route_str}\n")
+
     # ── OPTIMIZATION RESULTS ──────────────────────────────────────────────
     total_time_h = total_time / 60.0
     time_util    = (total_time / D * 100.0) if D > 0 else 0.0
     print("OPTIMIZATION RESULTS:")
     print(f"   Minimum Total Cost: ${total_cost:.2f}")
-    print(f"   Total Route Time: {total_time_h:.2f} hours")
+    print(f"   Total Route Time: {total_time_h:.2f} hours ({total_time:.1f} min)")
     print(f"   Time Utilization: {time_util:.1f}% of deadline")
 
     # ── COMPUTATIONAL PERFORMANCE ─────────────────────────────────────────
@@ -900,27 +917,34 @@ def print_mtp2_detail(scenario_data, route_ids, B_max, D,
             energy   = entry.get('energy_added', 0.0)
             tgt_soc  = entry.get('target_soc', arr_soc + energy)
             ch_time  = entry.get('charge_time', 0.0)
+            qw       = entry.get('queue_wait', 0.0)
             cost     = entry.get('charge_cost', energy * PRICE_PER_KWH)
+            arr_pct  = (arr_soc / B_max * 100.0) if B_max > 0 else 0.0
+            tgt_pct  = (tgt_soc / B_max * 100.0) if B_max > 0 else 0.0
 
             print(f"\n   Leg {leg + 1} (Node {from_id} -> Node {to_id}):")
             print(f"      Detour to Station {cs_id} ({cs_label})")
-            print(f"      Arrival SOC: {arr_soc:.2f} kWh")
+            print(f"      Arrival SOC: {arr_soc:.2f} kWh ({arr_pct:.1f}% of {B_max:.2f} kWh)")
             print(f"      Energy Purchased: {energy:.2f} kWh")
-            print(f"      Target SOC: {tgt_soc:.2f} kWh")
+            print(f"      Target SOC: {tgt_soc:.2f} kWh ({tgt_pct:.1f}%)")
             print(f"      Charging Time: {ch_time:.1f} minutes")
+            print(f"      Queue Wait Time: {qw:.1f} minutes")
             print(f"      Station Cost: ${cost:.2f}")
 
-        # ── CHARGING SUMMARY ──────────────────────────────────────────────
+        # ── TOTALS ────────────────────────────────────────────────────────
         total_energy  = sum(p.get('energy_added', 0.0) for p in charges)
         total_ch_time = sum(p.get('charge_time',  0.0) for p in charges)
+        total_qw_time = sum(p.get('queue_wait',   0.0) for p in charges)
         total_ch_cost = sum(p.get('charge_cost',
                                   p.get('energy_added', 0.0) * PRICE_PER_KWH)
                             for p in charges)
         avg_rate = total_energy / total_ch_time if total_ch_time > 0 else 0.0
 
-        print(f"\n   CHARGING SUMMARY:")
+        print(f"\n   TOTALS:")
+        print(f"      Number of Charging Stops: {len(charges)}")
         print(f"      Total Energy Purchased: {total_energy:.2f} kWh")
         print(f"      Total Charging Time: {total_ch_time:.1f} minutes")
+        print(f"      Total Queue Wait Time: {total_qw_time:.1f} minutes")
         print(f"      Total Charging Cost: ${total_ch_cost:.2f}")
         print(f"      Average Charging Rate: {avg_rate:.4f} kWh/min")
 
