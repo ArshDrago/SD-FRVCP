@@ -1,0 +1,794 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath, amssymb, amsfonts}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{physics}
+\usepackage{tikz}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+
+\geometry{margin=1in}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!10}
+}
+
+\title{Stochastic Fixed-Route Vehicle Charging Problem (S-FRVCP)\\
+\large Greedy Heuristic Solver: Mathematical Model and Documentation}
+\author{ArshDrago/SD-FRVCP\\
+\texttt{heuristic\_solver.py} Documentation}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\tableofcontents
+\newpage
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Introduction}
+
+This document provides a comprehensive mathematical and algorithmic description
+of \texttt{heuristic\_solver.py}, the greedy heuristic solver for the
+\textbf{Stochastic Fixed-Route Vehicle Charging Problem (S-FRVCP)} in the
+\texttt{ArshDrago/SD-FRVCP} repository.
+
+Unlike the companion \texttt{exact\_solver.py} (which uses backward-induction
+dynamic programming), this solver employs a \textit{greedy forward-pass}
+heuristic: the vehicle travels along a pre-determined customer route and, when
+the battery state-of-charge (SOC) drops below a safety threshold, it detours
+to the nearest reachable charging station.  The heuristic trades global
+optimality for significantly lower computational cost, making it well-suited
+for rapid evaluation, warm-starting, and large-scale Monte Carlo analysis.
+
+The solver is wrapped in a Monte Carlo loop that independently samples
+stochastic travel speeds and energy consumption coefficients for each scenario,
+producing statistical estimates of expected cost and feasibility rate.
+
+\subsection{Relation to \texttt{exact\_solver.py}}
+
+Both solvers share:
+\begin{itemize}
+  \item The same nine-argument CLI interface.
+  \item Identical instance-file and XML-parsing blocks.
+  \item The same scenario-sampling procedure (reproducible per-scenario RNG
+        seeds, Gaussian speed/energy noise, exponential queue waits).
+  \item The same output format: MTP-2 style per-leg charging analysis for
+        scenario~0, followed by aggregate Monte Carlo statistics.
+\end{itemize}
+
+The solvers differ only in the \emph{optimisation engine}: DP
+(exact, backward induction) versus greedy (heuristic, forward sweep).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Problem Statement}
+\label{sec:problem}
+
+\paragraph{Setting.}
+A battery electric vehicle (BEV) must serve $N$ customers in a fixed sequence,
+departing from and returning to a depot.  The route is given; the solver
+decides \emph{when and where to charge} along that route.
+
+\paragraph{Given.}
+\begin{itemize}
+  \item Route $\mathcal{R} = [r_0, r_1, \ldots, r_{N}, r_{N+1}]$, where
+        $r_0 = r_{N+1}$ is the depot and $r_1,\ldots,r_N$ are customers.
+  \item Per-leg residual payload $w_k$ (kg): total demand still on board when
+        the vehicle departs node $r_k$.
+  \item Set of charging stations $\mathcal{C} = \{c_1,\ldots,c_{n_{cs}}\}$,
+        each with a piecewise-linear charging function and a type
+        $\tau \in \{\text{slow}, \text{normal}, \text{fast}\}$.
+  \item Battery capacity $B_{\max}$ (kWh); minimum SOC threshold
+        $B_{\min} = 0.1 \, B_{\max}$.
+  \item Safety margin $\varepsilon \in [0,1]$: extra SOC buffer above $B_{\min}$
+        required before the greedy heuristic considers direct travel safe.
+  \item Stochastic parameters: per-leg energy coefficient $\alpha_k$
+        (kWh/km/kg), per-leg speed $v_k$ (km/min), and per-CS queue wait
+        $W_{c_j}$ (min) --- all drawn fresh for each Monte Carlo scenario.
+  \item Time deadline $D$ (min), tardiness onset time $T_r$ (min), and tardiness
+        penalty $\rho$ (\$/min).
+\end{itemize}
+
+\paragraph{Objective.}
+\begin{equation}
+  \min_{\text{charging decisions}} \;
+  \mathbb{E}\!\left[\, C_{\text{energy}} + \rho \cdot \max(0,\, T_{\text{route}} - D) \,\right]
+  \label{eq:objective}
+\end{equation}
+where the expectation is approximated by Monte Carlo averaging over
+$n_s$ sampled scenarios, $C_{\text{energy}}$ is the total electricity cost, and
+$T_{\text{route}}$ is the total route completion time.
+
+\paragraph{Constraints.}
+\begin{align}
+  B_k &\geq B_{\min} \quad \forall k \label{eq:soc_lb}\\
+  B_k &\leq B_{\max} \quad \forall k \label{eq:soc_ub}\\
+  T_{\text{route}} &\text{ is finite (feasibility)} \label{eq:feasibility}
+\end{align}
+The greedy heuristic enforces \eqref{eq:soc_lb}--\eqref{eq:soc_ub} with
+a safety margin $\varepsilon B_{\max}$ above $B_{\min}$.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Inputs and Data Structures}
+\label{sec:inputs}
+
+\subsection{CLI Arguments}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Argument & Type & Description \\
+\midrule
+\texttt{N}             & int   & Number of customers \\
+\texttt{n\_cs}         & int   & Number of charging stations \\
+\texttt{xml\_path}     & str   & Path to Montoya XML dataset \\
+\texttt{cons\_rate}    & float & Base energy consumption rate (kWh/km/kg) \\
+\texttt{D}             & float & Time deadline (hours; converted to minutes) \\
+\texttt{Tr}            & float & Tardiness onset time (hours; converted) \\
+\texttt{rho}           & float & Tardiness penalty coefficient (\$/min) \\
+\texttt{num\_scenarios}& int   & Monte Carlo scenario count \\
+\texttt{epsilon}       & float & Safety margin fraction of $B_{\max}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Instance File (\texttt{instances/instance\_N\{N\}.txt})}
+
+The plain-text instance file, generated by \texttt{preprocess\_instance.py},
+encodes the following fields in order:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Line & Field & Description \\
+\midrule
+1  & $N$, $n_{cs}$                & Problem dimensions \\
+2  & \texttt{route\_ids}          & Ordered list of node IDs \\
+3  & \texttt{residual\_loads}     & Per-leg payload $w_k$ (kg) \\
+4  & \texttt{alpha}               & Per-leg base energy coefficients \\
+5  & \texttt{sigma\_speed}        & Per-leg speed-noise standard deviation \\
+6  & \texttt{gamma}               & Per-leg energy-noise standard deviation \\
+7  & \texttt{queue\_lambdas}      & Mean queue waits: slow, normal, fast (min) \\
+8  & \texttt{speed}               & Nominal vehicle speed (km/min) \\
+9  & \texttt{B\_max}              & Battery capacity (kWh) \\
+10 & \texttt{cons\_rate}          & Base consumption rate \\
+11 & \texttt{m\_veh}              & Empty vehicle mass (kg) \\
+12 & \texttt{cs\_ids}             & IDs of charging stations \\
+13+& CS records                   & Per-CS: id, x, y, charge\_fn\_key \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Montoya XML Dataset}
+
+The XML file provides:
+\begin{itemize}
+  \item \textbf{Node coordinates}: \texttt{<cx>}, \texttt{<cy>} under each
+        \texttt{<node>} element (type 0~= depot, 1~= customer, 2~= CS).
+  \item \textbf{Battery capacity} from \texttt{<battery\_capacity>} (Wh;
+        divided by 1000 to convert to kWh).
+  \item \textbf{Piecewise-linear charging functions}: one per CS type
+        (\texttt{slow}/\texttt{normal}/\texttt{fast}), each a list of
+        \texttt{(battery\_level [kWh], charging\_time [min])} breakpoints.
+\end{itemize}
+
+\subsection{Key Data Structures}
+
+\begin{description}
+  \item[\texttt{Node}] Object with fields \texttt{id}, \texttt{x}, \texttt{y},
+        \texttt{type}.
+  \item[\texttt{node\_map}] Dict mapping integer node IDs to \texttt{Node}
+        objects, built from the XML.
+  \item[\texttt{charge\_fns}] Dict mapping type string to list of
+        (battery\_level, charging\_time) breakpoints.
+  \item[\texttt{instance}] Dict with all parsed instance data (route, loads,
+        noise parameters, CS list, etc.).
+  \item[\texttt{plan}] List of per-leg decision records (see
+        Section~\ref{sec:output}).
+\end{description}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Mathematical Model}
+\label{sec:model}
+
+\subsection{Energy Consumption}
+
+For leg $k$ (from node $r_k$ to $r_{k+1}$):
+\begin{align}
+  d_k      &= \|r_k - r_{k+1}\|_2 \quad \text{(Euclidean distance, km)}
+              \label{eq:dist}\\
+  E_k      &= \alpha_k \cdot (m_{\text{veh}} + w_k) \cdot d_k \quad \text{(kWh)}
+              \label{eq:energy}
+\end{align}
+where $\alpha_k$ is the (possibly stochastic) energy coefficient (kWh/km/kg),
+$m_{\text{veh}}$ is the empty vehicle mass (kg), and $w_k$ is the residual
+payload (kg).
+
+\subsection{Travel Time}
+
+\begin{equation}
+  t_k = \frac{d_k}{v_k} \quad \text{(min)}
+  \label{eq:traveltime}
+\end{equation}
+where $v_k > 0$ is the scenario-specific speed on leg $k$.
+
+\subsection{Battery Dynamics}
+
+The vehicle starts fully charged: $B_0 = B_{\max}$.  For a direct leg:
+\begin{equation}
+  B_{k+1} = B_k - E_k
+  \label{eq:batt_direct}
+\end{equation}
+
+For a leg with a detour to charging station $c$:
+\begin{align}
+  B^{\text{arr}}_c     &= B_k - E_{r_k \to c}
+                           \label{eq:batt_arr}\\
+  B^{\text{tgt}}_c     &= \min\!\left(B_{\max},\, B^{\max}_{c}\right)
+                           \label{eq:batt_tgt}\\
+  B_{k+1}              &= B^{\text{tgt}}_c - E_{c \to r_{k+1}}
+                           \label{eq:batt_after}
+\end{align}
+where $B^{\max}_{c}$ is the maximum SOC representable by the charging function
+of station $c$ (highest breakpoint), and $E_{r_k \to c}$, $E_{c \to r_{k+1}}$
+are the energies for the detour legs.  The heuristic charges to full capacity
+to maximise range for subsequent legs.
+
+\subsection{Safety Margin Condition}
+\label{sec:safety}
+
+The greedy heuristic travels direct on leg $k$ if and only if:
+\begin{equation}
+  B_k - E_k \;\geq\; B_{\min} + \varepsilon \cdot B_{\max}
+  \label{eq:safety}
+\end{equation}
+The term $\varepsilon B_{\max}$ is the \emph{safety margin}: an extra buffer
+above the hard lower bound $B_{\min}$ that guards against energy overruns in
+subsequent legs.  A larger $\varepsilon$ triggers charging more aggressively
+(fewer infeasibilities at the cost of more detours).
+
+\subsection{Charging Time (Piecewise-Linear Interpolation)}
+
+Each CS type has a set of breakpoints $\{(B_i, T_i)\}_{i=1}^{m}$ sorted by
+battery level.  The cumulative charging time to reach SOC $B$ from the
+initial level (fully discharged) is given by linear interpolation:
+\begin{equation}
+  T_{\text{cum}}(B) = T_j + \frac{B - B_j}{B_{j+1} - B_j}(T_{j+1} - T_j),
+  \quad B_j \leq B \leq B_{j+1}
+  \label{eq:interp}
+\end{equation}
+
+The time to charge from $B^{\text{arr}}_c$ to $B^{\text{tgt}}_c$ is:
+\begin{equation}
+  T_{\text{charge}} = T_{\text{cum}}(B^{\text{tgt}}_c)
+                    - T_{\text{cum}}(B^{\text{arr}}_c)
+  \label{eq:chargetime}
+\end{equation}
+
+\subsection{Cost Model}
+\label{sec:cost}
+
+Electricity cost for a charging session:
+\begin{equation}
+  C_{\text{session}} = p \cdot (B^{\text{tgt}}_c - B^{\text{arr}}_c)
+  \label{eq:charge_cost}
+\end{equation}
+where $p = 0.30$ \$/kWh is the fixed electricity tariff
+(\texttt{PRICE\_PER\_KWH}).
+
+Travel energy cost on any arc of distance $d$ with energy $E$:
+\begin{equation}
+  C_{\text{travel arc}} = p \cdot E
+  \label{eq:travel_cost}
+\end{equation}
+
+Tardiness penalty:
+\begin{equation}
+  P_{\text{tard}} = \rho \cdot \max(0,\, T_{\text{route}} - D)
+  \label{eq:tardiness}
+\end{equation}
+
+Total scenario cost:
+\begin{equation}
+  C_{\text{total}} = C_{\text{energy}} + P_{\text{tard}}
+  \label{eq:total_cost}
+\end{equation}
+where $C_{\text{energy}}$ is the sum of all travel and charging electricity
+costs.
+
+\subsection{Stochastic Scenario Model}
+
+For each Monte Carlo scenario $s \in \{0, \ldots, n_s - 1\}$, parameters are
+drawn with a reproducible seed $s + 1000$:
+
+\begin{align}
+  v_{s,k}     &= v_0 \cdot \max\!\left(0.1,\; 1 + \mathcal{N}(0, \sigma_{v,k})\right)
+                  \label{eq:speed_noise}\\
+  \alpha_{s,k}&= \alpha_k \cdot \max\!\left(0,\; 1 + \mathcal{N}(0, \gamma_k)\right)
+                  \label{eq:alpha_noise}\\
+  W_{s,c_j}  &\sim \operatorname{Exp}(\lambda_{\tau(c_j)})
+                  \label{eq:queue_wait}
+\end{align}
+where $v_0$ is the nominal speed, $\sigma_{v,k}$ is the per-leg speed noise,
+$\gamma_k$ is the per-leg energy noise, and $\lambda_{\tau}$ is the mean queue
+wait for charger type $\tau$.
+
+\subsection{Aggregate Statistics}
+
+Over $n_s$ scenarios:
+\begin{align}
+  \bar{C}  &= \frac{1}{n_s} \sum_{s=0}^{n_s-1} C_{s,\text{total}}
+               \label{eq:mean_cost}\\
+  \bar{T}  &= \frac{1}{n_s} \sum_{s=0}^{n_s-1} T_{s,\text{route}}
+               \label{eq:mean_time}\\
+  \bar{P}  &= \frac{1}{n_s} \sum_{s=0}^{n_s-1} \mathbf{1}[\text{scenario } s
+               \text{ is feasible}]
+               \label{eq:feas_rate}\\
+  \hat{J}  &= \bar{C} + \rho \cdot \overline{P_{\text{tard}}}
+               \label{eq:expected_obj}
+\end{align}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Heuristic Algorithm}
+\label{sec:algorithm}
+
+\subsection{Design Rationale}
+
+The greedy heuristic is motivated by two observations:
+\begin{enumerate}
+  \item \textbf{Myopic feasibility}: charging is triggered reactively, only
+        when direct travel would leave the SOC below the safety threshold
+        \eqref{eq:safety}.  This avoids unnecessary detours when the battery
+        is sufficient.
+  \item \textbf{Nearest-station selection}: among all reachable charging
+        stations, the one closest to the current node is chosen.  This
+        minimises the immediate detour cost (distance, time, and energy) but
+        does not account for future legs.  The heuristic is therefore
+        \emph{first-order myopic}: optimal in the immediate sense, but
+        potentially sub-optimal globally.
+\end{enumerate}
+
+Charging is always done to the maximum feasible level ($B^{\text{tgt}}_c =
+\min(B_{\max}, B^{\max}_c)$), which maximises the range buffer for subsequent
+legs and reduces the probability of needing a second detour.
+
+\subsection{Pseudocode}
+
+\begin{algorithm}[H]
+\caption{Greedy Forward-Pass Heuristic (\texttt{greedy\_forward})}
+\label{alg:greedy}
+\begin{algorithmic}[1]
+\Require Route $\mathcal{R}$, scenario parameters
+         $(\alpha_{s}, v_{s}, W_{s})$, instance data, $B_{\max}$,
+         $B_{\min}$, $D$, $\rho$, $\varepsilon$
+\Ensure  Charging plan, total cost, total time, feasibility flag
+\State $B \gets B_{\max}$; $T \gets 0$; $C \gets 0$; \textit{feasible} $\gets$ \textbf{true}
+\For{$k = 0, 1, \ldots, |\mathcal{R}|-2$}
+  \State $r_k \gets \mathcal{R}[k]$; \quad $r_{k+1} \gets \mathcal{R}[k+1]$
+  \State $d_{\text{direct}} \gets \|r_k - r_{k+1}\|_2$
+  \State $E_{\text{direct}} \gets \alpha_{s,k} \cdot (m_{\text{veh}} + w_k) \cdot d_{\text{direct}}$
+  \If{$B - E_{\text{direct}} \geq B_{\min} + \varepsilon B_{\max}$}
+    \Comment{Direct travel is safe}
+    \State $B \gets B - E_{\text{direct}}$
+    \State $T \gets T + d_{\text{direct}} / v_{s,k}$
+    \State $C \gets C + p \cdot E_{\text{direct}}$
+    \State Append \textsc{direct} entry to plan
+  \Else
+    \Comment{Seek nearest reachable CS}
+    \State $c^* \gets \arg\min_{c \in \mathcal{C}:\, B - E_{r_k \to c} \geq B_{\min}} \|r_k - c\|_2$
+    \If{no such $c^*$ exists}
+      \State \textit{feasible} $\gets$ \textbf{false}
+      \State Append \textsc{infeasible} entry; update $B$, $T$, $C$ greedily; \textbf{continue}
+    \EndIf
+    \State $d_1 \gets \|r_k - c^*\|_2$; \quad $d_2 \gets \|c^* - r_{k+1}\|_2$
+    \State $E_1 \gets \alpha_{s,k}(m_{\text{veh}} + w_k) d_1$; \quad
+           $E_2 \gets \alpha_{s,k}(m_{\text{veh}} + w_k) d_2$
+    \State $B^{\text{arr}} \gets \max(0, B - E_1)$
+    \State $B^{\text{tgt}} \gets \min(B_{\max}, B^{\max}_{c^*})$
+    \State $\Delta B \gets B^{\text{tgt}} - B^{\text{arr}}$; \quad
+           $T_{\text{ch}} \gets T_{\text{cum}}(B^{\text{tgt}}) - T_{\text{cum}}(B^{\text{arr}})$
+    \State $qw \gets W_{s,c^*}$
+    \State $B \gets \max(0, B^{\text{tgt}} - E_2)$
+    \State $T \gets T + d_1/v_{s,k} + T_{\text{ch}} + qw + d_2/v_{s,k}$
+    \State $C \gets C + p(E_1 + E_2) + p \cdot \Delta B$
+    \If{$B < B_{\min}$} \textit{feasible} $\gets$ \textbf{false} \EndIf
+    \State Append \textsc{charge} entry with all details to plan
+  \EndIf
+\EndFor
+\State $C \gets C + \rho \cdot \max(0, T - D)$
+\State \Return plan, $C$, $T$, \textit{feasible}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Monte Carlo Wrapper}
+
+\begin{algorithm}[H]
+\caption{Monte Carlo Stochastic Evaluation (\texttt{stochastic\_evaluation})}
+\label{alg:mc}
+\begin{algorithmic}[1]
+\Require Instance, $n_s$, model parameters
+\For{$s = 0, 1, \ldots, n_s - 1$}
+  \State Sample $(\alpha_s, v_s, W_s)$ via \texttt{sample\_scenario}$(s)$
+  \State Run \textsc{greedy\_forward} for scenario $s$
+  \State Record cost, time, tardiness, feasibility, \# charges
+  \If{$s = 0$} save full plan for MTP-2 style detailed output \EndIf
+  \State Update peak memory every $\lfloor n_s / 10 \rfloor$ iterations
+\EndFor
+\State Compute aggregate statistics \eqref{eq:mean_cost}--\eqref{eq:expected_obj}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Complexity}
+
+For each scenario the greedy pass visits every leg once: $O(K)$ legs, each
+requiring a linear scan over $n_{cs}$ charging stations.  The charging-time
+interpolation is $O(m)$ in the number of breakpoints $m$.  Total per-scenario
+cost: $O(K \cdot n_{cs} \cdot m)$.  Over $n_s$ scenarios: $O(n_s \cdot K
+\cdot n_{cs} \cdot m)$ --- linear in all problem parameters and therefore far
+cheaper than the DP solver.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Implementation Details}
+\label{sec:implementation}
+
+\subsection{Module Structure}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Block & Function(s) & Purpose \\
+\midrule
+1 & \texttt{parse\_args}             & CLI argument parsing and validation \\
+2 & \texttt{ResourceMonitor}         & Wall/CPU time and peak memory tracking \\
+3 & \texttt{read\_instance}          & Parse instance file from \texttt{instances/} \\
+4 & \texttt{Node}, \texttt{parse\_xml} & Build node map and charging functions \\
+5 & \texttt{greedy\_forward} etc.    & Core heuristic and helper functions \\
+6 & \texttt{sample\_scenario},       & Scenario sampling and MC evaluation \\
+  & \texttt{stochastic\_evaluation}  & \\
+7 & \texttt{print\_mtp2\_detail}     & MTP-2 style per-leg detailed output \\
+8 & \texttt{aggregate\_and\_write}   & Statistics, result file, summary banner \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Helper Functions}
+
+\paragraph{\texttt{euclidean\_nodes(n1, n2)}}
+Returns the Euclidean distance $\|n_1 - n_2\|_2$ between two \texttt{Node}
+objects using their \texttt{.x} and \texttt{.y} attributes.
+
+\paragraph{\texttt{energy\_needed(alpha\_k, m\_veh, w\_k, dist)}}
+Computes $E = \alpha_k (m_{\text{veh}} + w_k) \cdot d$ per
+\eqref{eq:energy}.
+
+\paragraph{\texttt{travel\_time\_min(dist, speed)}}
+Returns $t = d / v$ per \eqref{eq:traveltime}; returns $\infty$ if speed is
+near zero.
+
+\paragraph{\texttt{time\_to\_charge\_interp(bps, soc\_current, soc\_target)}}
+Piecewise-linear interpolation \eqref{eq:interp}--\eqref{eq:chargetime}
+over the breakpoint list \texttt{bps}.  Returns 0 if no charging is needed.
+
+\subsection{Charging Function Scaling}
+
+If the XML battery capacity differs from the instance \texttt{B\_max}, the
+breakpoint battery levels are rescaled:
+\begin{equation}
+  B^{\text{(scaled)}}_i = B_i \cdot \frac{B_{\max}}{B^{\text{(xml)}}_{\max}},
+  \qquad
+  T^{\text{(scaled)}}_i = T_i \cdot \frac{B_{\max}}{B^{\text{(xml)}}_{\max}}
+  \label{eq:scaling}
+\end{equation}
+This proportional scaling preserves the shape of the charging curve while
+aligning it to the actual battery used in the simulation.
+
+\subsection{Reproducibility}
+
+Scenario $s$ is sampled with the NumPy \texttt{default\_rng} seeded at
+$s + 1000$, guaranteeing that the same scenario always produces the same
+stochastic parameters regardless of how many other scenarios are run.
+
+\subsection{Resource Monitoring}
+
+The \texttt{ResourceMonitor} class uses \texttt{psutil} to record:
+\begin{itemize}
+  \item \textbf{Wall-clock time}: \texttt{time.time()} difference.
+  \item \textbf{CPU time}: sum of user and system CPU times from
+        \texttt{psutil.Process.cpu\_times()}.
+  \item \textbf{Peak resident memory}: maximum RSS (resident set size) sampled
+        at $\approx 10$ checkpoints during the MC loop.
+\end{itemize}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Output Description}
+\label{sec:output}
+
+\subsection{MTP-2 Style Per-Leg Analysis (Scenario 0)}
+
+Printed by \texttt{print\_mtp2\_detail}, this section shows the detailed
+charging strategy for the first Monte Carlo scenario:
+
+\begin{lstlisting}
+==============================================================
+  S-FRVCP Greedy Heuristic — Scenario 0 Detailed Analysis
+==============================================================
+
+--- OPTIMAL SOLUTION FOUND ---
+
+OPTIMIZATION RESULTS:
+   Minimum Total Cost: $12.45
+   Total Route Time: 3.21 hours
+   Time Utilization: 64.2% of deadline
+
+COMPUTATIONAL PERFORMANCE:
+   Wall-Clock Time: 0.083 seconds
+   CPU Time: 0.078 seconds
+   Peak Memory Usage: 42.17 MB
+   CPU Load: 12.5%
+
+CHARGING STRATEGY ANALYSIS:
+   Leg 3 (Node 45 -> Node 102):
+      Detour to Station 280 (Fast Charger)
+      Arrival SOC: 4.23 kWh
+      Energy Purchased: 8.77 kWh
+      Target SOC: 13.00 kWh
+      Charging Time: 42.3 minutes
+      Station Cost: $2.63
+
+   CHARGING SUMMARY:
+      Total Energy Purchased: 8.77 kWh
+      Total Charging Time: 42.3 minutes
+      Total Charging Cost: $2.63
+      Average Charging Rate: 0.2073 kWh/min
+==============================================================
+\end{lstlisting}
+
+\subsection{Plan Entry Fields}
+
+Each entry in the \texttt{plan} list is a dict with the following keys:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Key & Type & Meaning \\
+\midrule
+\texttt{leg}          & int   & Zero-based leg index \\
+\texttt{action}       & str   & \texttt{'direct'}, \texttt{'charge'}, or
+                                \texttt{'infeasible'} \\
+\texttt{soc\_after}   & float & SOC at end of leg (kWh) \\
+\texttt{cs\_id}       & int   & Charging station node ID (charge only) \\
+\texttt{arrival\_soc} & float & SOC on arrival at CS (kWh) \\
+\texttt{target\_soc}  & float & SOC after charging (kWh) \\
+\texttt{energy\_added}& float & Energy purchased (kWh) \\
+\texttt{charge\_time} & float & Charging duration (min) \\
+\texttt{queue\_wait}  & float & Queue wait at CS (min) \\
+\texttt{charge\_cost} & float & Cost of this charging session (\$) \\
+\texttt{cs\_type}     & str   & Charger type: slow/normal/fast \\
+\texttt{from\_node\_id}& int  & Origin node ID of the leg \\
+\texttt{to\_node\_id} & int   & Destination node ID of the leg \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Aggregate Statistics Banner and Result File}
+
+After the per-leg detail, the solver prints a summary banner and writes
+\texttt{result/stochastic\_heuristic\_N\{N\}\_S\{S\}.txt} with CSV records
+for each scenario.  Key reported metrics:
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+Metric & Description \\
+\midrule
+\texttt{expected\_objective}    & $\hat{J}$ from \eqref{eq:expected_obj} \\
+\texttt{mean\_cost}             & Mean total cost over scenarios \\
+\texttt{std\_cost}              & Standard deviation of cost \\
+\texttt{min\_cost / max\_cost}  & Cost range \\
+\texttt{mean\_time\_min}        & Mean route time (min) \\
+\texttt{mean\_tardiness\_min}   & Mean tardiness (min) \\
+\texttt{feasibility\_rate\_pct} & Fraction of feasible scenarios (\%) \\
+\texttt{mean\_charges\_per\_route} & Mean number of charging stops \\
+\texttt{wall\_time\_s / cpu\_time\_s / peak\_memory\_mb}
+                                & Resource usage \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Infeasibility Diagnosis}
+
+If scenario 0 is infeasible, \texttt{print\_mtp2\_detail} emits a
+\texttt{DIAGNOSIS} block explaining the root cause and a
+\texttt{RECOMMENDED PARAMETER ADJUSTMENTS} block suggesting remedies
+(increase $B_{\max}$, reduce \texttt{cons\_rate}, relax deadline $D$,
+add more charging stations).
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Sample Diagram: Greedy Charging Detour}
+\label{sec:diagram}
+
+Figure~\ref{fig:detour} illustrates a single greedy charging detour on leg
+$k = 2$ (Node~45 $\to$ Node~102) when the battery SOC falls below the safety
+threshold.  The vehicle detours to the nearest reachable station (CS~280)
+before continuing to Node~102.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[thick, scale=0.95,
+    depot/.style={circle, draw, fill=blue!20, minimum size=28pt},
+    cust/.style={circle, draw, fill=orange!40, minimum size=22pt},
+    cs/.style={circle, draw, fill=red!30, minimum size=28pt},
+    arr/.style={->, >=stealth, thick},
+    det/.style={->, >=stealth, thick, dashed, red!70!black}]
+
+  % Nodes
+  \node[depot] (D)  at (0.0, 0.0) {\small Depot};
+  \node[cust]  (C1) at (2.0, 1.2) {\small 45};
+  \node[cs]    (CS) at (4.5,-1.0) {\small CS\\280};
+  \node[cust]  (C2) at (6.5, 1.0) {\small 102};
+  \node[cust]  (C3) at (8.5, 0.2) {\small 78};
+  \node[depot] (D2) at (10.0,-0.8) {\small Depot};
+
+  % Direct arcs
+  \draw[arr] (D)  -- (C1) node[midway,above,sloped,font=\scriptsize]
+                              {direct};
+  \draw[arr] (C2) -- (C3) node[midway,above,sloped,font=\scriptsize]
+                              {direct};
+  \draw[arr] (C3) -- (D2) node[midway,above,sloped,font=\scriptsize]
+                              {direct};
+
+  % Detour
+  \draw[det] (C1) -- (CS) node[midway,below,sloped,font=\scriptsize,
+                               text=red!70!black] {detour};
+  \draw[det] (CS) -- (C2) node[midway,below,sloped,font=\scriptsize,
+                               text=red!70!black] {resume};
+
+  % SOC annotations
+  \node[font=\scriptsize, text=blue!60!black] at (1.0, 0.4)
+      {$B = B_{\max}$};
+  \node[font=\scriptsize, text=orange!70!black] at (3.0, 1.0)
+      {$B \approx B_{\min}$};
+  \node[font=\scriptsize, text=red!70!black]  at (4.2,-2.0)
+      {charge: $B \to B_{\max}$};
+
+\end{tikzpicture}
+\caption{Greedy charging detour on leg 2 (Node 45 $\to$ Node 102).
+         The vehicle departs fully charged, travels direct to Node~45
+         (leg~1), then detects insufficient SOC for leg~2 and detours
+         to CS~280 before continuing.  Subsequent legs are travelled
+         direct because the battery is replenished to $B_{\max}$.}
+\label{fig:detour}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=0.85]
+  % SOC profile across legs
+  \draw[->] (0,0) -- (9,0) node[right] {Leg $k$};
+  \draw[->] (0,0) -- (0,4.5) node[above] {SOC (kWh)};
+
+  % Grid lines
+  \foreach \y in {1,2,3,4}
+    \draw[gray!30] (0,\y) -- (8.5,\y);
+
+  % Labels
+  \node[left, font=\scriptsize] at (0,4) {$B_{\max}$};
+  \node[left, font=\scriptsize] at (0,0.5) {$B_{\min}$};
+  \node[left, font=\scriptsize] at (0,0.9) {$B_{\min}+\varepsilon B_{\max}$};
+
+  % Horizontal reference lines
+  \draw[dashed, blue!50]  (0,4)   -- (8.5,4);
+  \draw[dashed, red!50]   (0,0.5) -- (8.5,0.5);
+  \draw[dashed, orange!60](0,0.9) -- (8.5,0.9);
+
+  % SOC profile (illustrative values)
+  \draw[thick, blue!70!black]
+    (0,4) -- (1,3.2) -- (2,2.3) -- (2,4) -- (3,3.4) -- (4,2.6) -- (5,1.8)
+    -- (5,4) -- (6,3.1) -- (7,2.2) -- (8,1.5);
+
+  % Mark detour events
+  \draw[dashed, red] (2,0) -- (2,4.2)
+    node[above, font=\scriptsize, text=red] {charge};
+  \draw[dashed, red] (5,0) -- (5,4.2)
+    node[above, font=\scriptsize, text=red] {charge};
+
+  % x-axis ticks
+  \foreach \x in {1,...,8}
+    \draw (\x,0) -- (\x,-0.1) node[below, font=\scriptsize] {\x};
+
+\end{tikzpicture}
+\caption{Illustrative SOC profile over the route.  The SOC decreases
+         monotonically on direct legs and jumps back to $B_{\max}$ at
+         charging stops.  Charging is triggered when the projected post-leg
+         SOC would fall below the safety threshold
+         $B_{\min} + \varepsilon B_{\max}$ (orange dashed line).}
+\label{fig:soc_profile}
+\end{figure}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{Heuristic Design Rationale}
+\label{sec:rationale}
+
+\paragraph{Why greedy?}
+The greedy heuristic sacrifices global optimality for $O(K)$ per-scenario
+complexity.  For the FRVCP, greedy strategies are known to perform well in
+practice when the charging station density is high relative to the vehicle
+range, because near-optimal stations are usually available.
+
+\paragraph{Nearest-station selection.}
+Selecting the closest reachable station minimises the immediate detour
+penalty.  An alternative is to select the station with the minimum
+\emph{marginal total cost} (detour distance + charging cost); this would
+require evaluating all reachable stations fully and is not implemented
+here to preserve the $O(K n_{cs})$ per-leg complexity.
+
+\paragraph{Charge-to-full strategy.}
+Charging to $B_{\max}$ (or the charger's maximum level) after every stop is a
+well-known rule-of-thumb in the EV routing literature~\cite{montoya2017}.
+It maximises the SOC buffer available for future legs at the cost of slightly
+longer charging sessions; it avoids the need to predict future energy
+consumption (which would require look-ahead).
+
+\paragraph{Safety margin $\varepsilon$.}
+The parameter $\varepsilon$ converts the hard constraint $B_k \geq B_{\min}$
+into a \emph{soft} proactive trigger: charge when the \emph{predicted}
+post-leg SOC would be below $B_{\min} + \varepsilon B_{\max}$.  A value of
+$\varepsilon = 0$ is purely reactive (charge only when strictly necessary);
+larger values are more conservative and reduce infeasibility rates at the
+cost of more charging stops.
+
+\paragraph{Comparison with DP exact solver.}
+The exact DP solver globally minimises cost over the full route horizon and
+can defer or combine charging stops in ways the greedy heuristic cannot.  The
+heuristic is expected to produce solutions within a small gap of the DP
+optimum when the problem is well-conditioned (low energy variance, moderate
+range), but may diverge significantly in tight instances.
+
+% ─────────────────────────────────────────────────────────────────────────────
+\section{References}
+\label{sec:references}
+
+\begin{thebibliography}{9}
+
+\bibitem{montoya2017}
+A.~Montoya, C.~Guéret, J.~E.~Mendoza, and J.~G.~Villegas,
+``The electric vehicle routing problem with nonlinear charging function,''
+\emph{Transportation Research Part B: Methodological}, vol.~103,
+pp.~87--110, 2017.
+Dataset: \url{https://www.sintef.no/projectweb/top/vrptw/evrp-instances/}
+
+\bibitem{sd_frvcp}
+ArshDrago, \emph{SD-FRVCP: Stochastic Dynamic Fixed-Route Vehicle
+Charging Problem}, GitHub repository,
+\url{https://github.com/ArshDrago/SD-FRVCP}, 2024.
+
+\bibitem{schneider2014}
+M.~Schneider, A.~Stenger, and D.~Goeke,
+``The electric vehicle-routing problem with time windows and recharging
+stations,''
+\emph{Transportation Science}, vol.~48, no.~4, pp.~500--520, 2014.
+
+\bibitem{felipe2014}
+\'{A}.~Felipe, M.~T.~Ortu\~{n}o, G.~Righini, and G.~Tirado,
+``A heuristic approach for the green vehicle routing problem with
+multiple technologies and partial recharges,''
+\emph{Transportation Research Part E: Logistics and Transportation
+Review}, vol.~71, pp.~111--128, 2014.
+
+\bibitem{mtp2}
+ArshDrago, \emph{MTP-2: EV Optimal Charging and Routing Analysis (EOTARG)},
+GitHub repository,
+\url{https://github.com/ArshDrago/MTP-2}, 2024.
+
+\end{thebibliography}
+
+\end{document}
